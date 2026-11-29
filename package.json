@@ -1,19 +1,20 @@
 {
   "name": "renet-desktop",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "ReNet",
   "main": "src/main/index.js",
   "author": "ReNet Contributors",
   "license": "Apache-2.0",
   "scripts": {
     "start": "electron .",
+    "test": "node --test test/*.test.js",
     "setup-tools": "node scripts/setup-tools.js",
-    "pack": "electron-builder --dir",
-    "dist": "electron-builder --win portable",
-    "build": "electron-builder --win portable"
+    "pack": "node scripts/setup-tools.js --check && electron-builder --win --x64 --dir",
+    "dist": "npm run build",
+    "build": "node scripts/setup-tools.js --check && electron-builder --win --x64 --publish never"
   },
   "devDependencies": {
-    "electron": "^33.2.1",
+    "electron": "45.3.3",
     "electron-builder": "^25.1.8"
   },
   "build": {
@@ -35,13 +36,23 @@
         "from": "bin",
         "to": "bin",
         "filter": [
-          "**/*"
+          "adb.exe",
+          "AdbWinApi.dll",
+          "AdbWinUsbApi.dll",
+          "gnirehtet.exe",
+          "gnirehtet.apk"
         ]
+      },
+      {
+        "from": "scripts/watchdog.ps1",
+        "to": "bin/watchdog.ps1"
       }
     ],
     "files": [
       "src/**/*",
-      "package.json"
+      "package.json",
+      "LICENSE",
+      "NOTICE.md"
     ]
   }
 }

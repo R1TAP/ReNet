@@ -1,280 +1,221 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; font-src 'self';">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ReNet - 手机反向网络代理</title>
-  <link rel="stylesheet" href="css/md3-theme.css">
-  <link rel="stylesheet" href="css/components.css">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; object-src 'none'; frame-src 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ReNet</title>
+  <link rel="stylesheet" href="css/tokens.css">
   <link rel="stylesheet" href="css/main.css">
+  <script src="js/hero-fluid.js" defer></script>
+  <script src="js/app.js" defer></script>
 </head>
 <body>
-  <!-- Window Titlebar -->
-  <header class="app-titlebar">
-    <div class="titlebar-brand">
-      <img src="../assets/icon.png" alt="ReNet Logo" class="app-logo">
-      <span class="app-title">ReNet</span>
-      <span class="m3-chip idle" id="global-status-chip" style="height: 22px; padding: 0 8px; font-size: 11px;">
-        ○ 空闲
-      </span>
-    </div>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="icon-link" viewBox="0 0 24 24"><rect x="4" y="6" width="11" height="8" rx="1.4"/><path d="M7 18h5m-2.5-4v4m8-8h2a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 19.5 19h-2a1.5 1.5 0 0 1-1.5-1.5v-6A1.5 1.5 0 0 1 17.5 10Z"/></symbol>
+    <symbol id="icon-diagnostics" viewBox="0 0 24 24"><path d="M4 19h16M7 15v-4m5 4V5m5 10V8"/></symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M4 6h5m4 0h7M4 12h11m4 0h1M4 18h2m4 0h10M9 4v4m4-4v4m2 2v4m4-4v4M6 16v4m4-4v4"/></symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M19 6v5h-5M19 11a7 7 0 1 0 .1 3"/></symbol>
+    <symbol id="icon-phone" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M10 17h4"/></symbol>
+    <symbol id="icon-monitor" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+    <symbol id="icon-play" viewBox="0 0 24 24"><path d="m9 6 10 6-10 6Z"/></symbol>
+    <symbol id="icon-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1"/></symbol>
+    <symbol id="icon-min" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
+    <symbol id="icon-max" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx=".7"/></symbol>
+    <symbol id="icon-restore" viewBox="0 0 24 24"><path d="M9 6h9v9"/><rect x="6" y="9" width="9" height="9" rx=".7"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></symbol>
+  </svg>
 
-    <div class="titlebar-actions">
-      <button class="m3-icon-btn" id="btn-open-settings" title="配置与诊断" style="width: 32px; height: 32px;">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/>
-        </svg>
-      </button>
-
-      <div class="window-controls">
-        <button class="win-btn" id="win-min" title="最小化">
-          <svg width="10" height="1" viewBox="0 0 10 1"><rect width="10" height="1" fill="currentColor"/></svg>
-        </button>
-        <button class="win-btn" id="win-max" title="最大化">
-          <svg width="10" height="10" viewBox="0 0 10 10" id="icon-win-max"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1"/></svg>
-          <svg width="10" height="10" viewBox="0 0 10 10" id="icon-win-restore" style="display: none;"><rect x="2.5" y="0.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1"/><path d="M0.5 3.5V9.5H6.5" fill="none" stroke="currentColor" stroke-width="1"/></svg>
-        </button>
-        <button class="win-btn close" id="win-close" title="关闭">
-          <svg width="10" height="10" viewBox="0 0 10 10"><path d="M0.5 0.5L9.5 9.5M9.5 0.5L0.5 9.5" stroke="currentColor" stroke-width="1"/></svg>
-        </button>
-      </div>
+  <header class="titlebar">
+    <div class="wordmark"><img src="../assets/icon.png" alt=""><span>ReNet</span><span id="version" class="version-tag"></span></div>
+    <div class="window-actions">
+      <button class="icon-button window-button" data-window="minimize" type="button" aria-label="最小化"><svg><use href="#icon-min"></use></svg></button>
+      <button id="maximize" class="icon-button window-button" data-window="maximize" type="button" aria-label="最大化"><svg><use href="#icon-max"></use></svg></button>
+      <button class="icon-button window-button close-window" data-window="close" type="button" aria-label="关闭"><svg><use href="#icon-close"></use></svg></button>
     </div>
   </header>
 
-  <!-- Main Scrollable Content -->
-  <main class="app-content">
-    <!-- Hero State Card -->
-    <section class="hero-card elevated" id="hero-card">
-      <div class="hero-bg-container" id="hero-bg-container">
-        <div class="hero-vignette-overlay" id="hero-vignette"></div>
-      </div>
-      <div class="hero-visual">
-        <div class="pulse-ring"></div>
-        <div class="pulse-ring"></div>
-        <div class="hero-icon-wrapper" id="hero-icon">
-          📱
-        </div>
-      </div>
+  <div class="workspace">
+    <nav class="rail" aria-label="页面导航">
+      <button type="button" class="nav-button" data-page="connection" aria-current="page"><svg><use href="#icon-link"></use></svg>连接</button>
+      <button type="button" class="nav-button" data-page="diagnostics"><svg><use href="#icon-diagnostics"></use></svg>诊断</button>
+      <button type="button" class="nav-button" data-page="settings"><svg><use href="#icon-settings"></use></svg>设置</button>
+    </nav>
 
-      <div class="hero-info">
-        <h1 class="hero-title" id="hero-title">网络共享未开启</h1>
-        <div class="hero-target-row">
-          <div class="hero-select-wrapper" id="hero-select-wrapper">
-            <select class="m3-select hero-device-select" id="device-select" title="选择要共享网络的设备" style="display: none;">
-              <option value="">正在探测设备...</option>
-            </select>
-            <button type="button" class="custom-dropdown-btn" id="custom-device-btn" aria-haspopup="listbox" aria-expanded="false" title="选择要共享网络的设备">
-              <span class="custom-dropdown-text" id="custom-device-text">正在探测设备...</span>
-              <svg class="custom-dropdown-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none">
-                <path d="M7 10l5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
+    <main id="main">
+      <header class="page-header">
+        <div class="page-overview">
+          <div>
+            <h1 id="page-title" tabindex="-1">网络共享</h1>
+            <p id="page-description">通过 USB，把本电脑的网络共享给 Android。</p>
+          </div>
+          <div class="session-actions">
+            <span class="status-pill" id="global-status" data-tone="neutral" role="status">正在读取</span>
+            <button class="button filled" id="share" type="button" disabled>
+              <svg aria-hidden="true"><use id="share-icon" href="#icon-play"></use></svg><span id="share-text">开始共享</span>
             </button>
-            <div class="custom-dropdown-menu" id="custom-device-menu" role="listbox" style="display: none;"></div>
           </div>
-          <span class="m3-chip idle" id="device-count-chip" style="height: 22px; padding: 0 8px; font-size: 11px;">0 台设备</span>
         </div>
-        <p class="hero-subtitle">
-          <span id="hero-device-label">正在探测 Android 设备...</span>
-          <span class="hero-timer" id="hero-timer" style="display: none;">• 00:00:00</span>
-        </p>
-      </div>
+      </header>
 
-      <div class="hero-actions">
-        <button class="m3-btn filled large-hero" id="btn-toggle-share">
-          <span id="btn-toggle-icon">▶</span>
-          <span id="btn-toggle-text">开启网络共享</span>
-        </button>
-      </div>
-    </section>
-
-    <!-- Details Grid -->
-    <section class="info-grid">
-      <!-- Device Card -->
-      <div class="m3-card high info-card" id="card-device-info">
-        <div class="info-card-header">
-          <span>📱 在线设备</span>
-          <span class="m3-chip idle" id="device-chip" style="height: 20px; padding: 0 6px; font-size: 11px;">
-            未连接
-          </span>
-        </div>
-        <div class="info-card-value" id="device-name">等待设备接入...</div>
-        <div class="info-card-sub" id="device-sub">请开启手机【开发者选项】中的【USB 调试】</div>
-        <div class="device-chips-bar" id="device-chips-container"></div>
-      </div>
-
-      <!-- Relay Service Card -->
-      <div class="m3-card high info-card">
-        <div class="info-card-header">
-          <span>⚡ 中继通道</span>
-          <span class="m3-chip idle" id="relay-chip" style="height: 20px; padding: 0 6px; font-size: 11px;">
-            待命
-          </span>
-        </div>
-        <div class="info-card-value" id="relay-port-label">127.0.0.1:31416</div>
-        <div class="info-card-sub">本地 TCP 虚拟路由中继</div>
-      </div>
-
-      <!-- DNS Card -->
-      <div class="m3-card high info-card">
-        <div class="info-card-header">
-          <span>🌐 DNS 解析</span>
-          <span class="m3-chip idle" style="height: 20px; padding: 0 6px; font-size: 11px;">
-            已就绪
-          </span>
-        </div>
-        <div class="info-card-value" id="dns-label">阿里公共 DNS</div>
-        <div class="info-card-sub" id="dns-sub">223.5.5.5, 119.29.29.29</div>
-      </div>
-    </section>
-
-    <!-- Terminal Output Drawer -->
-    <section class="terminal-card">
-      <div class="terminal-header">
-        <div class="terminal-title">
-          <span>💻 实时运行日志</span>
-          <span id="log-counter" style="color: #57657A; font-size: 11px;">0 条记录</span>
-        </div>
-        <div class="terminal-controls">
-          <button class="term-btn" id="btn-clear-logs" title="清空日志">清空</button>
-          <button class="term-btn" id="btn-copy-logs" title="复制日志">复制</button>
-        </div>
-      </div>
-      <div class="terminal-body" id="terminal-body">
-        <div class="log-line dim">[ReNet] 应用程序就绪，正在监听设备与网络状态...</div>
-      </div>
-    </section>
-  </main>
-
-  <!-- Settings & Diagnostics Modal Dialog -->
-  <div class="m3-modal-scrim" id="settings-modal">
-    <div class="m3-dialog" style="max-height: 85vh; overflow-y: auto; scrollbar-width: none; -ms-overflow-style: none;">
-      <h2 class="m3-dialog-title">参数设置与高级诊断</h2>
-
-      <!-- Network Settings -->
-      <div class="m3-input-group">
-        <label class="m3-label">DNS 服务器预设</label>
-        <select class="m3-select" id="setting-dns-preset">
-          <option value="223.5.5.5,119.29.29.29">阿里公共 DNS + 腾讯 DNSPod (国内推荐)</option>
-          <option value="8.8.8.8,8.8.4.4">Google Public DNS (海外网络)</option>
-          <option value="1.1.1.1,1.0.0.1">Cloudflare DNS (极速隐私)</option>
-          <option value="180.76.76.76">百度公共 DNS</option>
-          <option value="custom">自定义 DNS 服务器...</option>
-        </select>
-      </div>
-
-      <div class="m3-input-group" id="group-custom-dns" style="display: none;">
-        <label class="m3-label">自定义 DNS (逗号分隔)</label>
-        <input type="text" class="m3-input" id="setting-custom-dns" placeholder="例如: 223.5.5.5,8.8.8.8">
-      </div>
-
-      <div class="m3-input-group">
-        <label class="m3-label">中继转发端口 (Relay Port)</label>
-        <input type="number" class="m3-input" id="setting-port" value="31416" placeholder="31416">
-      </div>
-
-      <!-- ADB Source -->
-      <div class="m3-input-group">
-        <label class="m3-label">ADB 调试工具源</label>
-        <select class="m3-select" id="setting-adb-mode">
-          <option value="bundled">内置 ADB 工具 (推荐)</option>
-          <option value="system">系统环境中的 ADB (System PATH)</option>
-          <option value="custom">自定义指定 adb.exe 路径...</option>
-        </select>
-      </div>
-
-      <div class="m3-input-group" id="group-custom-adb" style="display: none;">
-        <label class="m3-label">自定义 adb.exe 绝对路径</label>
-        <input type="text" class="m3-input" id="setting-custom-adb" placeholder="例如: D:\Android\platform-tools\adb.exe">
-      </div>
-
-      <hr style="border: none; border-top: 1px solid var(--md-sys-color-outline-variant); margin: 16px 0;">
-
-      <!-- Switches -->
-      <div style="display: flex; flex-direction: column; gap: 14px;">
-        <div style="display: flex; align-items: center; justify-content: space-between;">
-          <div>
-            <div style="font-size: 14px; font-weight: 500;">插入手机时自动开启网络共享</div>
-            <div style="font-size: 12px; color: var(--md-sys-color-on-surface-variant);">检测到可用设备即自动启动共享代理</div>
+      <div id="page-scroll" class="page-scroll">
+        <section id="connection" class="page" aria-labelledby="page-title">
+          <div class="connection-card">
+            <div class="topology">
+              <div id="connection-grid" class="hero-grid" aria-hidden="true"></div>
+              <div class="endpoint host">
+                <span class="endpoint-icon"><svg aria-hidden="true"><use href="#icon-monitor"></use></svg></span>
+                <div><span class="endpoint-label">网络来源</span><strong>本电脑</strong></div>
+              </div>
+              <div id="transfer-path" class="transfer" data-tone="neutral" role="img" aria-label="从本电脑通过 USB 共享到 Android 设备">
+                <svg class="transfer-arrow" viewBox="0 0 48 12" aria-hidden="true"><path d="M2 6h44m-5-3 5 3-5 3"/></svg>
+              </div>
+              <div class="endpoint target">
+                <span class="endpoint-icon"><svg aria-hidden="true"><use href="#icon-phone"></use></svg></span>
+                <label for="target"><span class="endpoint-label">共享给</span><strong>Android 设备</strong></label>
+              </div>
+            </div>
+            <div class="target-picker">
+              <p id="device-hint" class="support">正在检查 ADB 和设备授权。</p>
+              <div class="target-controls">
+                <div class="select-wrap"><select id="target" aria-describedby="device-hint" disabled>
+                  <button type="button"><selectedcontent></selectedcontent></button>
+                  <option value="">正在读取设备</option>
+                </select></div>
+                <button class="icon-button refresh" id="refresh" type="button" title="刷新设备" aria-label="刷新设备"><svg><use href="#icon-refresh"></use></svg></button>
+              </div>
+            </div>
           </div>
-          <label class="m3-switch">
-            <input type="checkbox" id="setting-auto-connect">
-            <span class="m3-switch-slider"></span>
-          </label>
-        </div>
 
-        <div style="display: flex; align-items: center; justify-content: space-between;">
-          <div>
-            <div style="font-size: 14px; font-weight: 500;">关闭窗口时最小化到系统托盘</div>
-            <div style="font-size: 12px; color: var(--md-sys-color-on-surface-variant);">在后台静默运行，不中断网络共享</div>
+          <div id="connection-feedback" class="feedback" data-tone="neutral" role="status" hidden></div>
+          <section class="check-section" aria-labelledby="check-heading">
+            <div class="section-header"><h2 id="check-heading">连接检查</h2>
+              <span class="mono subtle" id="duration" hidden></span>
+            </div>
+            <dl class="checks">
+              <div><dt>ADB 与设备</dt><dd id="check-device" data-tone="neutral">正在检查</dd></div>
+              <div><dt>Windows 中继</dt><dd id="check-relay" data-tone="neutral">待启动</dd></div>
+              <div><dt>Android 隧道</dt><dd id="check-tunnel" data-tone="neutral">待连接</dd></div>
+            </dl>
+          </section>
+          <section id="client-section" class="client-section" hidden aria-labelledby="clients-heading">
+            <div class="section-header"><h2 id="clients-heading">参与设备</h2><span id="client-count" class="mono subtle"></span></div>
+            <ul class="client-list" id="clients"></ul>
+          </section>
+        </section>
+
+        <section id="diagnostics" class="page" aria-labelledby="page-title" hidden>
+          <div class="panel">
+            <div class="section-header"><h2>当前运行参数</h2><span id="parameters-mode" class="subtle">下次生效</span></div>
+            <dl class="parameters">
+              <div><dt>ADB 来源</dt><dd id="adb-source">—</dd></div>
+              <div>
+                <dt>中继端口</dt>
+                <dd class="mono parameter-stack">
+                  <span id="relay-port">—</span>
+                  <span class="parameter-detail">IP <span id="relay-address">127.0.0.1</span></span>
+                </dd>
+              </div>
+              <div><dt>DNS</dt><dd id="dns-current" class="mono parameter-stack">—</dd></div>
+              <div><dt>待清理设备</dt><dd id="pending-count" class="mono">0</dd></div>
+            </dl>
+            <p id="diagnostic-hint" class="diagnostic-hint" role="status" hidden></p>
           </div>
-          <label class="m3-switch">
-            <input type="checkbox" id="setting-minimize-tray" checked>
-            <span class="m3-switch-slider"></span>
-          </label>
-        </div>
-
-        <div style="display: flex; align-items: center; justify-content: space-between;">
-          <div>
-            <div style="font-size: 14px; font-weight: 500;">开机时自动启动 ReNet</div>
-            <div style="font-size: 12px; color: var(--md-sys-color-on-surface-variant);">开机自动进入后台托盘（便携版绑定当前路径）</div>
+          <div class="diagnostic-actions">
+            <button id="check-adb" class="button filled" type="button">检查 ADB</button>
+            <button id="clean-tunnels" class="button outlined" type="button">清理残留</button>
+            <button id="restart-adb" class="button outlined danger" type="button">重启 ADB</button>
+            <button id="copy-report" class="button text-button" type="button">复制诊断摘要</button>
           </div>
-          <label class="m3-switch">
-            <input type="checkbox" id="setting-auto-start">
-            <span class="m3-switch-slider"></span>
-          </label>
+          <section class="panel log-panel" aria-labelledby="log-title">
+            <h2 id="log-title">近期事件</h2>
+            <p id="no-event" class="subtle">暂无会话事件。</p>
+            <ol id="session-events" class="log-rows event-rows" aria-label="近期会话事件"></ol>
+            <details id="log-details" class="log-details">
+              <summary>查看详细日志 <span id="log-count" class="mono subtle">0 条</span></summary>
+              <div class="log-actions"><button id="clear-log" class="button text-button" type="button">清空</button></div>
+              <div class="log-scroll" id="log-scroll" tabindex="0" aria-label="详细会话日志">
+                <p class="subtle" id="no-log">暂无记录。</p>
+                <ol id="logs" class="log-rows"></ol>
+              </div>
+            </details>
+          </section>
+        </section>
+
+        <section id="settings" class="page" aria-labelledby="page-title" hidden>
+          <form id="settings-form">
+            <section class="settings-section" aria-labelledby="settings-network">
+              <h2 id="settings-network">网络</h2>
+              <div class="setting-row">
+                <label for="setting-dns-preset">DNS 预设</label>
+                <select id="setting-dns-preset">
+                  <button type="button"><selectedcontent></selectedcontent></button>
+                  <option value="223.5.5.5,119.29.29.29">阿里公共 DNS + DNSPod</option>
+                  <option value="8.8.8.8,8.8.4.4">Google Public DNS</option>
+                  <option value="1.1.1.1,1.0.0.1">Cloudflare DNS</option>
+                  <option value="180.76.76.76">百度公共 DNS</option>
+                  <option value="custom">自定义 DNS</option>
+                </select>
+              </div>
+              <div class="setting-row" id="dns-custom-field" hidden>
+                <label for="setting-dns">自定义 IPv4 DNS</label>
+                <input id="setting-dns" class="mono" type="text" spellcheck="false" placeholder="223.5.5.5,119.29.29.29">
+              </div>
+              <div class="setting-row">
+                <label for="setting-port">中继端口</label>
+                <input id="setting-port" class="mono" type="number" min="1" max="65535" step="1" required>
+              </div>
+              <div class="setting-row">
+                <div><label for="setting-route">IPv4 路由</label><small id="route-hint">留空时共享所有 IPv4 路由</small></div>
+                <input id="setting-route" class="mono" type="text" spellcheck="false" aria-describedby="route-hint" placeholder="例如 192.168.1.0/24">
+              </div>
+            </section>
+            <section class="settings-section" aria-labelledby="settings-device">
+              <h2 id="settings-device">设备与外观</h2>
+              <div class="setting-row">
+                <label for="setting-adb">ADB 来源</label>
+                <select id="setting-adb">
+                  <button type="button"><selectedcontent></selectedcontent></button>
+                  <option value="bundled">内置 ADB</option><option value="system">系统 PATH</option><option value="custom">自定义路径</option>
+                </select>
+              </div>
+              <div class="setting-row" id="adb-custom-field" hidden>
+                <label for="setting-adb-path">自定义 ADB<small id="adb-path-help">输入 adb.exe 或其所在目录。</small></label>
+                <div class="browse"><input id="setting-adb-path" class="mono" type="text" aria-describedby="adb-path-help" spellcheck="false"><button id="choose-adb" class="button outlined" type="button">浏览</button></div>
+              </div>
+              <div class="setting-row">
+                <div><label for="test-adb-source">验证所选来源</label><small>检查程序与设备枚举。</small></div>
+                <button id="test-adb-source" class="button outlined" type="button">测试 ADB</button>
+              </div>
+              <p id="adb-source-result" class="feedback adb-source-result" role="status" hidden></p>
+              <div class="setting-row">
+                <label for="setting-theme">颜色模式</label>
+                <select id="setting-theme">
+                  <button type="button"><selectedcontent></selectedcontent></button>
+                  <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
+                </select>
+              </div>
+            </section>
+            <section class="settings-section" aria-labelledby="settings-automation">
+              <h2 id="settings-automation">自动化与托盘</h2>
+              <label class="switch-row"><span><strong>插线后自动共享</strong><small>设备就绪后按已选目标启动。</small></span><input id="setting-connect" type="checkbox" class="switch"></label>
+              <label class="switch-row"><span><strong>关闭窗口时保留在托盘</strong><small>可用托盘菜单彻底退出 ReNet。</small></span><input id="setting-tray" type="checkbox" class="switch"></label>
+              <label class="switch-row"><span><strong>登录 Windows 后启动</strong><small id="login-hint">启动后静默停留在托盘。</small></span><input id="setting-login" type="checkbox" class="switch"></label>
+            </section>
+          </form>
+        </section>
+      </div>
+      <div id="settings-actions" class="settings-actions" hidden>
+        <div class="settings-action-inner">
+          <div class="settings-messages">
+            <p id="settings-notice" class="subtle" role="status"></p>
+            <p id="settings-error" class="subtle" data-tone="error" role="alert" hidden></p>
+          </div>
+          <button id="save-settings" class="button filled" type="submit" form="settings-form">保存设置</button>
         </div>
       </div>
-
-      <hr style="border: none; border-top: 1px solid var(--md-sys-color-outline-variant); margin: 16px 0;">
-
-      <!-- Diagnostics Toolbox -->
-      <div>
-        <div style="font-size: 14px; font-weight: 600; margin-bottom: 8px;">🛠️ 安全诊断与排错</div>
-        <div style="display: flex; flex-wrap: wrap; gap: 10px;">
-          <button class="m3-btn tonal" id="btn-diag-adb-ver" style="height: 34px; font-size: 12px; padding: 0 14px;">
-            检测 ADB 版本
-          </button>
-          <button class="m3-btn tonal" id="btn-diag-remove-tunnel" style="height: 34px; font-size: 12px; padding: 0 14px;">
-            清理专属网络隧道
-          </button>
-          <button class="m3-btn outlined" id="btn-diag-copy-info" style="height: 34px; font-size: 12px; padding: 0 14px;">
-            复制完整诊断信息
-          </button>
-          <button class="m3-btn error" id="btn-diag-restart-adb" style="height: 34px; font-size: 12px; padding: 0 14px;">
-            重启 ADB 服务 (需确认)
-          </button>
-        </div>
-      </div>
-
-      <div class="m3-dialog-actions">
-        <button class="m3-btn outlined" id="btn-cancel-settings">取消</button>
-        <button class="m3-btn filled" id="btn-save-settings">保存配置</button>
-      </div>
-    </div>
+    </main>
   </div>
-
-  <!-- Danger Confirmation Modal -->
-  <div class="m3-modal-scrim" id="confirm-modal">
-    <div class="m3-dialog" style="max-width: 440px;">
-      <h3 class="m3-dialog-title" id="confirm-title" style="color: var(--md-sys-color-error);">⚠️ 操作确认</h3>
-      <p id="confirm-message" style="font-size: 14px; line-height: 1.5; color: var(--md-sys-color-on-surface); margin-bottom: 20px;"></p>
-      <div class="m3-dialog-actions">
-        <button class="m3-btn outlined" id="btn-confirm-cancel">取消</button>
-        <button class="m3-btn error" id="btn-confirm-proceed">确定执行</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Toast Notification -->
-  <div class="toast-container">
-    <div class="toast" id="app-toast"></div>
-  </div>
-
-  <!-- Scripts -->
-  <script src="js/log.js"></script>
-  <script src="js/ui.js"></script>
-  <script src="js/hero-fluid.js"></script>
-  <script src="js/app.js"></script>
+  <div id="toast" class="toast feedback" role="status" hidden></div>
 </body>
 </html>

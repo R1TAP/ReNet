@@ -1,289 +1,337 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
-const path = require('path');
-const fs = require('fs');
-const os = require('os');
+const { app, BrowserWindow, dialog, ipcMain, nativeTheme, powerMonitor } = require('electron');
+const path = require('node:path');
+const os = require('node:os');
+const { pathToFileURL } = require('node:url');
+const ConfigManager = require('./core/config');
+const { DeviceManager, parseDevices } = require('./core/device');
+const { GnirehtetManager } = require('./core/gnirehtet');
+const TunnelJournal = require('./core/tunnels');
+const { resolveAdbPath, readAdbVersion, runAdb, setManagedAdbRoot } = require('./core/tools');
+const { mergeSettings } = require('./core/settings');
+const TrayManager = require('./tray');
 
-// Set application name
 app.name = 'ReNet';
-
-const configManager = require('./core/config');
-const deviceManager = require('./core/device');
-const gnirehtetManager = require('./core/gnirehtet');
-const trayManager = require('./tray');
-
-// Single instance lock
-const gotTheLock = app.requestSingleInstanceLock();
-if (!gotTheLock) {
-  app.quit();
-  process.exit(0);
-}
-
-let mainWindow = null;
-let isCleaningUp = false;
-let isCleanlyExited = false;
-
-// Determine true executable path (fixing Portable exe path bug)
 const realExePath = process.env.PORTABLE_EXECUTABLE_FILE || app.getPath('exe');
-const isHiddenLaunch = process.argv.includes('--hidden');
+const rendererFile = path.join(__dirname, '..', 'renderer', 'index.html');
+const rendererUrl = pathToFileURL(rendererFile).href;
+const icon = path.join(__dirname, '..', 'assets', 'icon.ico');
+const loginArgs = ['--hidden'];
+const hiddenLaunch = process.argv.includes('--hidden');
+let window;
+let closing = false;
+let exiting = false;
 
-function getAppIcon() {
-  const candidates = [
-    path.join(__dirname, '..', 'assets', 'icon.ico'),
-    path.join(__dirname, '..', 'assets', 'icon.png')
-  ];
-  for (const p of candidates) {
-    if (fs.existsSync(p)) return p;
-  }
-  return undefined;
-}
-
-function createWindow() {
-  mainWindow = new BrowserWindow({
-    title: 'ReNet',
-    width: 900,
-    height: 1025,
-    minWidth: 720,
-    minHeight: 700,
-    show: false,
-    frame: false,
-    titleBarStyle: 'hidden',
-    backgroundColor: '#101217',
-    icon: getAppIcon(),
+function createWindow(config) {
+  window = new BrowserWindow({
+    width: 720, height: 550, minWidth: 650, minHeight: 550, show: false,
+    frame: false, title: 'ReNet', icon,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#111814' : '#f3f8f4',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      webSecurity: true
+      contextIsolation: true, nodeIntegration: false, sandbox: true
     }
   });
-
-  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
-
-  mainWindow.once('ready-to-show', () => {
-    if (!isHiddenLaunch) {
-      mainWindow.show();
-      mainWindow.focus();
-    }
-  });
-
-  mainWindow.on('maximize', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('window:maximized', true);
-    }
-  });
-
-  mainWindow.on('unmaximize', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('window:maximized', false);
-    }
-  });
-
-  mainWindow.on('close', (event) => {
-    if (!isCleanlyExited && configManager.get('minimizeToTray')) {
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', event => event.preventDefault());
+  window.on('close', event => {
+    if (!closing && config.get('minimizeToTray')) {
       event.preventDefault();
-      mainWindow.hide();
+      window.hide();
     }
   });
-
-  // Handle second instance activation
-  app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    }
-  });
+  window.on('closed', () => { window = null; });
+  for (const action of ['maximize', 'unmaximize']) {
+    window.on(action, () => window.webContents.send('window:maximized', window.isMaximized()));
+  }
+  window.once('ready-to-show', () => { if (!hiddenLaunch) window.show(); });
+  void window.loadFile(rendererFile);
 }
 
-function setupIPC() {
-  ipcMain.handle('renet:start', async (_event, options) => {
-    const config = configManager.getAll();
-    const opts = {
-      serial: options?.serial !== undefined ? options.serial : config.selectedDevice,
-      dns: options?.dns || config.dns,
-      port: options?.port || config.port,
-      route: options?.route || config.route
-    };
-    return await gnirehtetManager.start(opts);
-  });
+function showWindow() {
+  if (!window || window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
 
-  ipcMain.handle('renet:stop', async () => {
-    return await gnirehtetManager.stop();
-  });
+function registerIpc(handlers) {
+  for (const [channel, handler] of Object.entries(handlers)) {
+    ipcMain.handle(channel, (event, ...args) => {
+      if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame ||
+          event.senderFrame.url !== rendererUrl) throw new Error('Invalid ReNet IPC sender');
+      return handler(...args);
+    });
+  }
+}
 
-  ipcMain.handle('renet:get-status', () => {
-    return gnirehtetManager.getStatus();
-  });
+function setup() {
+  if (app.isPackaged) setManagedAdbRoot(path.join(app.getPath('userData'), 'adb'));
+  const config = new ConfigManager();
+  const journal = new TunnelJournal(path.join(app.getPath('userData'), 'pending-tunnels.json'));
+  const sharing = new GnirehtetManager(journal);
+  const currentAdb = () => sharing.activeAdb || resolveAdbPath(config.getAll());
+  const devices = new DeviceManager(currentAdb);
+  const tray = new TrayManager();
+  const logs = [];
+  let nextLogId = 1;
+  const paused = new Set();
+  let previouslyReady = new Set();
+  let restartingAdb = false;
+  let applyingLogin = false;
+  let recovering = Promise.resolve();
 
-  ipcMain.handle('renet:get-devices', async () => {
-    return await deviceManager.getDevices();
-  });
+  nativeTheme.themeSource = config.get('theme');
 
-  ipcMain.handle('renet:check-adb-version', async () => {
-    return await deviceManager.checkAdbVersion();
-  });
-
-  ipcMain.handle('renet:restart-adb-server', async () => {
-    return await deviceManager.restartAdbServer();
-  });
-
-  ipcMain.handle('renet:kill-process', (_event, pid) => {
-    const targetPid = parseInt(pid, 10);
-    if (!targetPid || isNaN(targetPid)) return { success: false, message: '无效的 PID' };
-    const success = gnirehtetManager.killProcessTree(targetPid);
-    return { success };
-  });
-
-  ipcMain.handle('renet:get-diagnostics', async () => {
-    const adbVer = await deviceManager.checkAdbVersion();
-    const devices = await deviceManager.getDevices();
-    const status = gnirehtetManager.getStatus();
-    const config = configManager.getAll();
-
+  function snapshot() {
     return {
-      platform: `${os.type()} ${os.release()} (${os.arch()})`,
-      electronVersion: process.versions.electron,
-      nodeVersion: process.versions.node,
-      realExePath,
-      isPortable: !!process.env.PORTABLE_EXECUTABLE_FILE,
-      adbPath: deviceManager.getAdbPath(),
-      adbVersion: adbVer.version || adbVer.error,
-      devices,
-      status,
-      config
+      version: app.getVersion(), config: config.getAll(), device: devices.snapshot,
+      session: sharing.getStatus(), restartingAdb,
+      loginEnabled: app.isPackaged,
+      windowVisible: Boolean(window?.isVisible() && !window.isMinimized())
     };
-  });
+  }
 
-  ipcMain.handle('renet:get-config', () => {
-    return configManager.getAll();
-  });
+  function render() {
+    const state = snapshot();
+    if (window && !window.isDestroyed()) window.webContents.send('renet:changed', state);
+    tray.update(state);
+  }
 
-  ipcMain.handle('renet:save-config', (_event, newConfig) => {
-    const saved = configManager.save(newConfig);
-    if (newConfig.autoStart !== undefined) {
-      try {
-        app.setLoginItemSettings({
-          path: realExePath,
-          args: ['--hidden'],
-          openAtLogin: !!newConfig.autoStart,
-          openAsHidden: true
-        });
-      } catch (err) {
-        console.error('Failed to update loginItemSettings:', err);
-      }
+  function log(level, text) {
+    const entry = { id: nextLogId++, time: Date.now(), level, text };
+    if (logs.length === 300) logs.shift();
+    logs.push(entry);
+    if (window && !window.isDestroyed()) window.webContents.send('renet:log', entry);
+  }
+
+  function start() {
+    if (closing || restartingAdb) return { success: false, message: '当前操作尚未结束。' };
+    const target = config.get('selectedDevice') || devices.snapshot.devices.find(device => device.state === 'device')?.serial;
+    return sharing.start({ ...config.getAll(), serial: target, adb: devices.snapshot.source, devices: devices.snapshot.devices });
+  }
+
+  function stop() {
+    for (const device of devices.snapshot.devices) {
+      if (device.state === 'device') paused.add(device.serial);
     }
-    return saved;
-  });
+    return sharing.stop();
+  }
 
-  // Window controls
-  ipcMain.on('window:minimize', () => {
-    if (mainWindow) mainWindow.minimize();
-  });
+  function setLoginItem(enabled) {
+    app.setLoginItemSettings({ path: realExePath, args: loginArgs, openAtLogin: enabled });
+    const actual = app.getLoginItemSettings({ path: realExePath, args: loginArgs }).openAtLogin;
+    if (actual !== enabled) throw new Error('Windows 登录启动设置未生效。');
+  }
 
-  ipcMain.on('window:maximize', () => {
-    if (mainWindow) {
-      if (mainWindow.isMaximized()) {
-        mainWindow.unmaximize();
-      } else {
-        mainWindow.maximize();
+  async function save(changes) {
+    const previous = config.getAll();
+    try {
+      const updated = mergeSettings(previous, changes);
+      if (updated.adbMode === 'custom' &&
+          (updated.adbMode !== previous.adbMode || updated.customAdbPath !== previous.customAdbPath)) {
+        await readAdbVersion(resolveAdbPath(updated));
       }
+      if (updated.autoStart !== previous.autoStart) {
+        if (!app.isPackaged) throw new Error('请在打包版中配置 Windows 登录启动。');
+        applyingLogin = true;
+        setLoginItem(updated.autoStart);
+      }
+      const saved = config.save(changes);
+      applyingLogin = false;
+      nativeTheme.themeSource = saved.theme;
+      const adbChanged = previous.adbMode !== saved.adbMode || previous.customAdbPath !== saved.customAdbPath;
+      if (adbChanged && !sharing.activeAdb) void devices.reset();
+      render();
+      return { success: true, config: saved };
+    } catch (error) {
+      if (applyingLogin) {
+        applyingLogin = false;
+        try { setLoginItem(previous.autoStart); } catch (restoreError) { log('warn', restoreError.message); }
+      }
+      return { success: false, message: error.message };
+    }
+  }
+
+  function select(serial) {
+    if (sharing.getStatus().active) return { success: false, message: '请在停止共享后切换设备。' };
+    if (serial !== 'all' && !devices.snapshot.devices.some(device => device.serial === serial)) {
+      return { success: false, message: '该设备已离开，请刷新设备列表。' };
+    }
+    return save({ selectedDevice: serial });
+  }
+
+  async function refresh() {
+    await devices.refresh();
+    return snapshot();
+  }
+
+  async function restartAdb() {
+    if (closing || restartingAdb || sharing.getStatus().active || sharing.cleanups.size) {
+      return { success: false, message: '请在共享及清理操作结束后重启 ADB。' };
+    }
+    restartingAdb = true;
+    render();
+    try {
+      const result = await dialog.showMessageBox(window, {
+        type: 'warning', buttons: ['取消', '重启 ADB'], defaultId: 0, cancelId: 0,
+        message: '重启 ADB 服务？', detail: '当前电脑上的调试、投屏及其他 ADB 会话都会中断。'
+      });
+      if (result.response !== 1 || closing) return { cancelled: true };
+      for (const device of devices.snapshot.devices) paused.add(device.serial);
+      const adb = currentAdb();
+      await runAdb(adb, ['kill-server']);
+      await runAdb(adb, ['start-server']);
+      await runAdb(adb, ['devices', '-l']);
+      return { success: true, message: 'ADB 服务已重启。' };
+    } catch (error) {
+      return { success: false, message: error.message };
+    } finally {
+      restartingAdb = false;
+      if (!closing) void devices.reset();
+      render();
+    }
+  }
+
+  async function checkAdb(draft) {
+    let executable;
+    let version;
+    try {
+      executable = draft ? resolveAdbPath(mergeSettings(config.getAll(), {
+        adbMode: draft.adbMode, customAdbPath: draft.customAdbPath
+      })) : currentAdb();
+      version = await readAdbVersion(executable);
+      const result = draft
+        ? { devices: parseDevices(await runAdb(executable, ['devices', '-l'])) }
+        : await devices.refresh();
+      if (result.error) throw new Error(result.error);
+      return { success: true, executable, version, message: 'ADB 服务可用，发现 ' + result.devices.length + ' 台设备。' };
+    } catch (error) {
+      const message = version ? 'ADB 程序可运行，但设备枚举失败：' + error.message : error.message;
+      return { success: false, executable, version, message };
+    }
+  }
+
+  async function diagnostics() {
+    const adb = await checkAdb();
+    const state = snapshot();
+    return {
+      ReNet: state.version, Windows: os.release(), Electron: process.versions.electron,
+      ADB: adb.version || '不可用', ADB服务: adb.success ? '可用' : '不可用', ADB来源: state.config.adbMode,
+      设备: state.device.devices.map(device => ({ 型号: device.model === device.serial ? 'Android 设备' : device.model, 状态: device.state })),
+      中继端口: state.session.parameters?.port ?? state.config.port,
+      连接状态: state.session.state, 已连接隧道: state.session.connectedCount, 待清理设备: state.session.pendingCount,
+      日志条数: logs.length
+    };
+  }
+
+  registerIpc({
+    'renet:snapshot': () => ({ ...snapshot(), logs: [...logs] }),
+    'renet:refresh': refresh,
+    'renet:start': start,
+    'renet:stop': stop,
+    'renet:select': select,
+    'renet:save': save,
+    'renet:check-adb': checkAdb,
+    'renet:restart-adb': restartAdb,
+    'renet:diagnostics': diagnostics,
+    'renet:cleanup': () => {
+      if (restartingAdb || closing) return { success: false, message: '当前操作尚未结束。' };
+      return sharing.cleanupPending();
+    },
+    'renet:clear-log': () => { logs.length = 0; },
+    'renet:choose-adb': async suggested => {
+      let defaultPath;
+      if (typeof suggested === 'string') {
+        try {
+          defaultPath = resolveAdbPath(mergeSettings(config.getAll(), { adbMode: 'custom', customAdbPath: suggested }));
+        } catch {}
+      }
+      const selection = await dialog.showOpenDialog(window, {
+        title: '选择 adb.exe', defaultPath, properties: ['openFile'],
+        filters: [{ name: 'Windows 可执行文件', extensions: ['exe'] }]
+      });
+      return selection.filePaths[0] || '';
+    },
+    'window:action': action => {
+      if (action === 'minimize') window.minimize();
+      if (action === 'maximize') {
+        if (window.isMaximized()) window.unmaximize();
+        else window.maximize();
+      }
+      if (action === 'close') window.close();
     }
   });
 
-  ipcMain.on('window:close', () => {
-    if (mainWindow) mainWindow.close();
+  sharing.on('log', entry => log(entry.level, entry.text));
+  sharing.on('changed', state => {
+    render();
+    if (!state.active && !closing) {
+      let selectedPath;
+      try { selectedPath = currentAdb(); } catch {}
+      if (selectedPath !== (devices.snapshot.source || undefined)) void devices.reset();
+    }
+  });
+
+  devices.on('changed', state => {
+    if (closing) return;
+    render();
+    if (restartingAdb || state.error || state.scanning) return;
+    sharing.syncDevices(state.devices);
+    const ready = new Set(state.devices.filter(device => device.state === 'device').map(device => device.serial));
+    for (const serial of paused) {
+      if (!ready.has(serial)) paused.delete(serial);
+    }
+    const arrived = new Set([...ready].filter(serial => !previouslyReady.has(serial)));
+    previouslyReady = ready;
+    if (!arrived.size) return;
+    recovering = recovering.then(async () => {
+      if (closing || restartingAdb) return;
+      if ([...arrived].some(serial => journal.records.has(serial))) await sharing.cleanupPending(arrived);
+      if (closing || restartingAdb || !config.get('autoConnect') || sharing.getStatus().active) return;
+      const target = config.get('selectedDevice');
+      const current = devices.snapshot.devices;
+      if (target === 'all' && paused.size) return;
+      if (!current.some(device => device.state === 'device' && device.transport !== 'other' &&
+          arrived.has(device.serial) && !paused.has(device.serial) && (!target || target === 'all' || device.serial === target))) return;
+      const automaticTarget = target || current.find(device => device.state === 'device' && device.transport !== 'other' &&
+        arrived.has(device.serial) && !paused.has(device.serial))?.serial;
+      const result = sharing.start({ ...config.getAll(), serial: automaticTarget, adb: devices.snapshot.source,
+        devices: current.filter(device => device.transport !== 'other'), automatic: true });
+      if (!result.success) log('warn', result.message);
+    }).catch(error => log('warn', error.message));
+  });
+
+  createWindow(config);
+  for (const event of ['show', 'hide', 'minimize', 'restore']) window.on(event, render);
+  tray.init({ show: showWindow, start, stop, select, save, quit: () => app.quit(), notice: message => log('warn', message) });
+  render();
+  devices.startPolling();
+  powerMonitor.on('resume', () => { if (!closing) void devices.refresh(); });
+
+  app.on('before-quit', event => {
+    if (exiting) return;
+    event.preventDefault();
+    if (closing) return;
+    closing = true;
+    devices.stopPolling();
+    const deadline = setTimeout(() => {
+      sharing.terminateRelay();
+      exiting = true;
+      app.exit(0);
+    }, 38000);
+    void sharing.stop().then(() => Promise.allSettled([...sharing.cleanups.values()])).finally(() => {
+      clearTimeout(deadline);
+      tray.destroy();
+      exiting = true;
+      app.exit(0);
+    });
   });
 }
 
-function setupEventListeners() {
-  gnirehtetManager.on('state-changed', (data) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('state:changed', data);
-    }
-  });
-
-  gnirehtetManager.on('log', (data) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('log:entry', data);
-    }
-  });
-
-  deviceManager.on('devices-changed', (devices) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('devices:changed', devices);
-    }
-
-    // Auto-connect feature
-    const isAutoConnect = configManager.get('autoConnect');
-    const isRunning = gnirehtetManager.getStatus().isRunning;
-    if (isAutoConnect && !isRunning && devices.length > 0) {
-      const savedTarget = configManager.get('selectedDevice');
-      let targetSerial = null;
-      if (savedTarget === 'all') {
-        targetSerial = 'all';
-      } else if (savedTarget && devices.some(d => d.serial === savedTarget && d.state === 'device')) {
-        targetSerial = savedTarget;
-      } else {
-        const readyDevice = devices.find(d => d.state === 'device');
-        if (readyDevice) targetSerial = readyDevice.serial;
-      }
-
-      if (targetSerial) {
-        const config = configManager.getAll();
-        gnirehtetManager.start({
-          serial: targetSerial,
-          dns: config.dns,
-          port: config.port,
-          route: config.route
-        });
-      }
-    }
-  });
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', showWindow);
+  app.on('window-all-closed', () => app.quit());
+  void app.whenReady().then(setup);
 }
-
-app.whenReady().then(() => {
-  setupIPC();
-  createWindow();
-  setupEventListeners();
-
-  trayManager.init(mainWindow, gnirehtetManager, configManager, realExePath, deviceManager);
-  deviceManager.startPolling();
-});
-
-// Robust exit with watchdog & anti-reentrancy
-app.on('before-quit', async (event) => {
-  if (isCleanlyExited) return;
-
-  event.preventDefault();
-  if (isCleaningUp) return;
-  isCleaningUp = true;
-
-  // 5-second timeout watchdog
-  const watchdog = setTimeout(() => {
-    if (gnirehtetManager.spawnedPid) {
-      gnirehtetManager.killProcessTree(gnirehtetManager.spawnedPid);
-    }
-    isCleanlyExited = true;
-    app.exit(0);
-  }, 5000);
-
-  try {
-    deviceManager.stopPolling();
-    await gnirehtetManager.stop();
-  } catch (err) {
-    console.error('Error during exit cleanup:', err);
-  } finally {
-    clearTimeout(watchdog);
-    isCleanlyExited = true;
-    app.exit(0);
-  }
-});
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    if (!configManager.get('minimizeToTray')) {
-      app.quit();
-    }
-  }
-});

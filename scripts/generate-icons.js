@@ -3,7 +3,7 @@ const path = require('path');
 const zlib = require('zlib');
 
 // Ensure assets dir exists
-const assetsDir = path.join(__dirname, 'src', 'assets');
+const assetsDir = path.join(__dirname, '..', 'src', 'assets');
 if (!fs.existsSync(assetsDir)) {
   fs.mkdirSync(assetsDir, { recursive: true });
 }

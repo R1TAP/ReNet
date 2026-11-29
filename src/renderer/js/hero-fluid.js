@@ -1,126 +1,65 @@
-/**
- * ReNet Hero Fluid Grid Shader - Adapted from Trae.cn Hero Fluid Grid
- * 
- * Features:
- * - Pure WebGL, 0 external dependencies, 60-120 FPS
- * - Transparent alpha background channel (preserves dark glassmorphism card gradient)
- * - Dynamic color interpolation (smooth morphing between Idle Blue and Running Green)
- * - Mouse proximity ripple effect inside the card container
- * - Optical vignette edge falloff for readability of foreground buttons & text
- */
+// ReNet's transparent fluid-grid effect, adapted from the Trae.cn hero effect.
 
 class HeroFluidGrid {
-  /**
-   * @param {HTMLElement|string} container 
-   * @param {Object} options 
-   */
-  constructor(container, options = {}) {
-    this.container = typeof container === 'string' ? document.querySelector(container) : container;
-    if (!this.container) {
-      throw new Error('HeroFluidGrid: container element not found.');
-    }
-
-    // Default configuration matching User's preferred parameters
-    this.options = Object.assign({
+  constructor(container) {
+    this.container = container;
+    this.options = {
       speed: 0.20,
       density: 0.6,
-      strength: 1.6,
       frequency: 3.5,
-      
-      // Default Idle: ReNet Cyber Ice-Blue
-      color1: [90 / 255, 175 / 255, 255 / 255],  // #5AAFFF Electric Blue
-      color2: [220 / 255, 240 / 255, 255 / 255], // Soft White-Blue
-      
-      pixelSize: 6.5,         // Tile size in CSS pixels
-      pixelGap: 2.0,          // Gap between tiles in CSS pixels
-      threshold: 0.87,        // User Image 1 threshold
-      greenRatio: 0.55,       // Ratio of color1 vs color2
-      brightnessOffset: 0.0,
-      tileAlpha: 0.85,        // Tile opacity
-      
-      mouseRadius: 0.35,      // Mouse proximity interaction radius
-      mouseStrength: 1.2,
-      mouseEase: 0.08,
-      dpr: Math.min(window.devicePixelRatio || 1, 1.5)
-    }, options);
-
-    // Target colors for smooth lerping
-    this.targetColor1 = [...this.options.color1];
-    this.targetColor2 = [...this.options.color2];
-    this.currentColor1 = [...this.options.color1];
-    this.currentColor2 = [...this.options.color2];
-    this.currentThreshold = this.options.threshold;
+      pixelSize: 5.5,
+      pixelGap: 2.2,
+      threshold: 0.85,
+      greenRatio: 0.56,
+      tileAlpha: 0.85,
+      mouseRadius: 0.35,
+      mouseStrength: 0.9,
+      mouseEase: 0.12
+    };
+    this.setPalette([0.18, 0.56, 0.66], [0.45, 0.72, 0.74]);
 
     this.mouse = { x: 0.5, y: 0.5 };
     this.targetMouse = { x: 0.5, y: 0.5 };
-    this.mouseMoved = false;
-
     this.rafId = null;
-    this.startTime = performance.now();
+    this.elapsed = 0;
+    this.lastFrame = 0;
+    this.enabled = false;
+    this.animate = this.animate.bind(this);
 
-    this._onMouseMove = this._onMouseMove.bind(this);
-    this._onResize = this._onResize.bind(this);
-    this._animate = this._animate.bind(this);
-
-    this.init();
-  }
-
-  init() {
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'hero-fluid-canvas';
-    this.canvas.style.position = 'absolute';
-    this.canvas.style.top = '0';
-    this.canvas.style.left = '0';
-    this.canvas.style.width = '100%';
-    this.canvas.style.height = '100%';
-    this.canvas.style.display = 'block';
-    this.canvas.style.pointerEvents = 'none';
-    this.canvas.style.borderRadius = 'inherit';
-    this.canvas.style.zIndex = '1';
-    this.canvas.style.opacity = '0.40'; // User Image 1 & 2 opacity
-    
-    // Insert into hero-bg-container or before first child
-    const targetParent = this.container.querySelector('.hero-bg-container') || this.container;
-    if (targetParent.firstChild) {
-      targetParent.insertBefore(this.canvas, targetParent.firstChild);
-    } else {
-      targetParent.appendChild(this.canvas);
-    }
-
-    const glOpts = {
-      alpha: true,              // Transparent canvas
+    this.gl = this.canvas.getContext('webgl', {
+      alpha: true,
       antialias: false,
       depth: false,
       stencil: false,
       premultipliedAlpha: false,
-      powerPreference: 'high-performance'
-    };
-
-    this.gl = this.canvas.getContext('webgl', glOpts) || this.canvas.getContext('experimental-webgl', glOpts);
-    if (!this.gl) {
-      console.error('HeroFluidGrid: WebGL not supported.');
-      return;
-    }
-
+      powerPreference: 'low-power'
+    });
+    if (!this.gl) return;
     this._initProgram();
+    if (!this.program) return;
     this._initBuffers();
+    container.appendChild(this.canvas);
     this._onResize();
-
-    // Mouse tracking on container for precise interaction
-    this.container.addEventListener('mousemove', this._onMouseMove, { passive: true });
-    this.container.addEventListener('mouseleave', () => {
+    container.parentElement.addEventListener('pointermove', event => this._onMouseMove(event), { passive: true });
+    container.parentElement.addEventListener('pointerleave', () => {
       this.targetMouse.x = 0.5;
       this.targetMouse.y = 0.5;
     }, { passive: true });
-
-    window.addEventListener('resize', this._onResize, { passive: true });
-    
-    if (window.ResizeObserver) {
-      this.resizeObserver = new ResizeObserver(() => this._onResize());
-      this.resizeObserver.observe(this.container);
-    }
-
-    this.rafId = requestAnimationFrame(this._animate);
+    this.resizeObserver = new ResizeObserver(() => {
+      if (this.enabled) {
+        this._onResize();
+        if (!this.motion) this.draw();
+      }
+    });
+    this.resizeObserver.observe(container);
+    this.canvas.addEventListener('webglcontextlost', () => {
+      this.setEnabled(false);
+      this.resizeObserver.disconnect();
+      this.canvas.remove();
+      this.program = null;
+    });
   }
 
   _initProgram() {
@@ -142,7 +81,6 @@ class HeroFluidGrid {
       uniform vec2 uResolution;
       uniform float uSpeed;
       uniform float uDensity;
-      uniform float uStrength;
       uniform float uFrequency;
       uniform vec3 uColor1;
       uniform vec3 uColor2;
@@ -154,7 +92,6 @@ class HeroFluidGrid {
       uniform float uPixelGap;
       uniform float uThreshold;
       uniform float uGreenRatio;
-      uniform float uBrightnessOffset;
       uniform float uTileAlpha;
 
       varying vec2 vUv;
@@ -211,14 +148,14 @@ class HeroFluidGrid {
         return fract(sin(dot(st.xy, vec2(12.9898, 78.233))) * 43758.5453123);
       }
 
-      vec3 sampleFluidColor(vec2 uv, float time) {
+      float sampleFluidBrightness(vec2 uv, float time) {
         float t = time * uSpeed;
         vec2 q = vec2(
           fbm(uv * uDensity + vec2(0.0, 0.2 * t)),
           fbm(uv * uDensity + vec2(1.2, -0.3 * t))
         );
         float noiseVal = fbm(uv * uDensity + q * uFrequency);
-        return mix(uColor1, uColor2, noiseVal);
+        return mix(0.68, 0.92, noiseVal);
       }
 
       void main() {
@@ -243,9 +180,7 @@ class HeroFluidGrid {
         vec2 offsetBlockCenter = offsetBlockPos + vec2(uPixelSize / 2.0);
         vec2 blockUv = offsetBlockCenter / uResolution;
 
-        vec3 fluidCol = sampleFluidColor(blockUv, uTime);
-        float rawBrightness = (fluidCol.r + fluidCol.g + fluidCol.b) / 3.0;
-        float brightness = max(0.0, rawBrightness + uBrightnessOffset);
+        float brightness = sampleFluidBrightness(blockUv, uTime);
 
         float rand = random(blockId);
         float dynamicThreshold = uThreshold - 0.08 * rand;
@@ -284,14 +219,22 @@ class HeroFluidGrid {
 
     const vs = this._compileShader(gl.VERTEX_SHADER, vsSource);
     const fs = this._compileShader(gl.FRAGMENT_SHADER, fsSource);
+    if (!vs || !fs) {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      return;
+    }
 
     const program = gl.createProgram();
     gl.attachShader(program, vs);
     gl.attachShader(program, fs);
     gl.linkProgram(program);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
 
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      console.error('HeroFluidGrid Shader link error:', gl.getProgramInfoLog(program));
+      console.warn('HeroFluidGrid Shader link error:', gl.getProgramInfoLog(program));
+      gl.deleteProgram(program);
       return;
     }
 
@@ -303,7 +246,6 @@ class HeroFluidGrid {
       uResolution: gl.getUniformLocation(program, 'uResolution'),
       uSpeed: gl.getUniformLocation(program, 'uSpeed'),
       uDensity: gl.getUniformLocation(program, 'uDensity'),
-      uStrength: gl.getUniformLocation(program, 'uStrength'),
       uFrequency: gl.getUniformLocation(program, 'uFrequency'),
       uColor1: gl.getUniformLocation(program, 'uColor1'),
       uColor2: gl.getUniformLocation(program, 'uColor2'),
@@ -314,7 +256,6 @@ class HeroFluidGrid {
       uPixelGap: gl.getUniformLocation(program, 'uPixelGap'),
       uThreshold: gl.getUniformLocation(program, 'uThreshold'),
       uGreenRatio: gl.getUniformLocation(program, 'uGreenRatio'),
-      uBrightnessOffset: gl.getUniformLocation(program, 'uBrightnessOffset'),
       uTileAlpha: gl.getUniformLocation(program, 'uTileAlpha')
     };
   }
@@ -325,7 +266,7 @@ class HeroFluidGrid {
     gl.shaderSource(shader, source);
     gl.compileShader(shader);
     if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      console.error('HeroFluidGrid compile error:', gl.getShaderInfoLog(shader));
+      console.warn('HeroFluidGrid compile error:', gl.getShaderInfoLog(shader));
       gl.deleteShader(shader);
       return null;
     }
@@ -351,6 +292,7 @@ class HeroFluidGrid {
   }
 
   _onMouseMove(e) {
+    if (!this.enabled || !this.motion) return;
     const rect = this.canvas.getBoundingClientRect();
     const x = (e.clientX - rect.left) / rect.width;
     const y = 1.0 - (e.clientY - rect.top) / rect.height;
@@ -358,19 +300,14 @@ class HeroFluidGrid {
     this.targetMouse.x = Math.max(0.0, Math.min(1.0, x));
     this.targetMouse.y = Math.max(0.0, Math.min(1.0, y));
 
-    if (!this.mouseMoved) {
-      this.mouse.x = this.targetMouse.x;
-      this.mouse.y = this.targetMouse.y;
-      this.mouseMoved = true;
-    }
   }
 
   _onResize() {
     if (!this.canvas || !this.gl) return;
     const rect = this.container.getBoundingClientRect();
-    const dpr = this.options.dpr || 1;
-    const w = Math.max(1, Math.floor(rect.width * dpr));
-    const h = Math.max(1, Math.floor(rect.height * dpr));
+    this.dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+    const w = Math.max(1, Math.floor(rect.width * this.dpr));
+    const h = Math.max(1, Math.floor(rect.height * this.dpr));
 
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
@@ -379,48 +316,58 @@ class HeroFluidGrid {
     }
   }
 
-  /**
-   * Set target theme colors for smooth dynamic morphing
-   * @param {Array<number>} color1 [r, g, b] in 0..1
-   * @param {Array<number>} color2 [r, g, b] in 0..1
-   * @param {number} speed Flow speed
-   */
-  setThemeState(color1, color2, speed = null) {
-    this.targetColor1 = [...color1];
-    this.targetColor2 = [...color2];
-    if (speed !== null) {
-      this.options.speed = speed;
+  setPalette(color1, color2) {
+    this.targetColor1 = color1;
+    this.targetColor2 = color2;
+    this.currentColor1 ??= [...color1];
+    this.currentColor2 ??= [...color2];
+  }
+
+  setEnabled(enabled, motion = false) {
+    const resumed = enabled && !this.enabled;
+    this.enabled = enabled;
+    this.motion = motion;
+    if (!enabled || !motion) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+      this.lastFrame = 0;
+    }
+    if (!enabled || !this.program) return;
+    this._onResize();
+    if (resumed || !motion) {
+      this.currentColor1 = [...this.targetColor1];
+      this.currentColor2 = [...this.targetColor2];
+      this.draw();
+    }
+    if (motion && this.rafId === null) {
+      this.rafId = requestAnimationFrame(this.animate);
     }
   }
 
-  _animate(now) {
-    if (!this.gl || !this.program) return;
+  animate(now) {
+    if (!this.enabled || !this.motion || !this.program) return;
+    if (!this.lastFrame || now - this.lastFrame >= 32) {
+      if (this.lastFrame) this.elapsed += Math.min(now - this.lastFrame, 85);
+      this.lastFrame = now;
+      for (let i = 0; i < 3; i++) {
+        this.currentColor1[i] += (this.targetColor1[i] - this.currentColor1[i]) * 0.12;
+        this.currentColor2[i] += (this.targetColor2[i] - this.currentColor2[i]) * 0.12;
+      }
+      this.mouse.x += (this.targetMouse.x - this.mouse.x) * this.options.mouseEase;
+      this.mouse.y += (this.targetMouse.y - this.mouse.y) * this.options.mouseEase;
+      this.draw();
+    }
+    this.rafId = requestAnimationFrame(this.animate);
+  }
 
+  draw() {
     const gl = this.gl;
     const opt = this.options;
-
-    // Smooth color & threshold morphing (lerp towards target values)
-    const colorLerpSpeed = 0.05;
-    for (let i = 0; i < 3; i++) {
-      this.currentColor1[i] += (this.targetColor1[i] - this.currentColor1[i]) * colorLerpSpeed;
-      this.currentColor2[i] += (this.targetColor2[i] - this.currentColor2[i]) * colorLerpSpeed;
-    }
-    this.currentThreshold += (opt.threshold - this.currentThreshold) * 0.05;
-
-    // Mouse easing lerp
-    const dx = this.targetMouse.x - this.mouse.x;
-    const dy = this.targetMouse.y - this.mouse.y;
-    this.mouse.x += dx * opt.mouseEase;
-    this.mouse.y += dy * opt.mouseEase;
-
     gl.useProgram(this.program);
-
-    const elapsedTime = (now - this.startTime) * 0.001;
-    gl.uniform1f(this.uniforms.uTime, elapsedTime);
+    gl.uniform1f(this.uniforms.uTime, this.elapsed * 0.001);
     gl.uniform2f(this.uniforms.uResolution, this.canvas.width, this.canvas.height);
     gl.uniform1f(this.uniforms.uSpeed, opt.speed);
     gl.uniform1f(this.uniforms.uDensity, opt.density);
-    gl.uniform1f(this.uniforms.uStrength, opt.strength);
     gl.uniform1f(this.uniforms.uFrequency, opt.frequency);
     gl.uniform3fv(this.uniforms.uColor1, this.currentColor1);
     gl.uniform3fv(this.uniforms.uColor2, this.currentColor2);
@@ -429,49 +376,16 @@ class HeroFluidGrid {
     gl.uniform1f(this.uniforms.uMouseRadius, opt.mouseRadius);
     gl.uniform1f(this.uniforms.uMouseStrength, opt.mouseStrength);
 
-    const dpr = opt.dpr || 1;
-    gl.uniform1f(this.uniforms.uPixelSize, opt.pixelSize * dpr);
-    gl.uniform1f(this.uniforms.uPixelGap, opt.pixelGap * dpr);
-    gl.uniform1f(this.uniforms.uThreshold, this.currentThreshold);
+    gl.uniform1f(this.uniforms.uPixelSize, opt.pixelSize * this.dpr);
+    gl.uniform1f(this.uniforms.uPixelGap, opt.pixelGap * this.dpr);
+    gl.uniform1f(this.uniforms.uThreshold, opt.threshold);
     gl.uniform1f(this.uniforms.uGreenRatio, opt.greenRatio);
-    gl.uniform1f(this.uniforms.uBrightnessOffset, opt.brightnessOffset);
-    gl.uniform1f(this.uniforms.uTileAlpha, opt.tileAlpha !== undefined ? opt.tileAlpha : 0.85);
+    gl.uniform1f(this.uniforms.uTileAlpha, opt.tileAlpha);
 
     gl.clearColor(0.0, 0.0, 0.0, 0.0);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-    this.rafId = requestAnimationFrame(this._animate);
   }
-
-  setOptions(newOpts) {
-    Object.assign(this.options, newOpts);
-    if (newOpts.color1) this.targetColor1 = [...newOpts.color1];
-    if (newOpts.color2) this.targetColor2 = [...newOpts.color2];
-  }
-
-  destroy() {
-    if (this.rafId) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
-    if (this.resizeObserver) {
-      this.resizeObserver.disconnect();
-    }
-    window.removeEventListener('resize', this._onResize);
-
-    if (this.gl && this.program) {
-      this.gl.deleteProgram(this.program);
-    }
-    if (this.canvas && this.canvas.parentNode) {
-      this.canvas.parentNode.removeChild(this.canvas);
-    }
-  }
-}
-
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = HeroFluidGrid;
-} else if (typeof window !== 'undefined') {
-  window.HeroFluidGrid = HeroFluidGrid;
 }

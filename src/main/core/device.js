@@ -1,199 +1,121 @@
-const { execFile } = require('child_process');
-const path = require('path');
-const fs = require('fs');
-const { EventEmitter } = require('events');
-const configManager = require('./config');
+const { EventEmitter } = require('node:events');
+const { serialPattern } = require('./settings');
+const tools = require('./tools');
+
+const knownNames = new Map([['SM-X810', 'Galaxy Tab S9+']]);
+const nameQuery = [
+  'ro.product.marketname', 'ro.product.vendor.marketname', 'ro.product.odm.marketname',
+  'ro.vendor.oplus.market.enname', 'ro.vendor.oplus.market.name', 'ro.vivo.market.name', 'ro.config.marketing_name'
+].map(property => 'getprop ' + property).join('; ');
+
+function firstMarketingName(output, device) {
+  return output.split(/\r?\n/).map(line => line.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .replaceAll('_', ' ').trim().replace(/\s+/g, ' ')).find(name => name && name.length <= 96 &&
+    !/^(?:null|undefined|unknown|none|n\/a|-)$/i.test(name) &&
+    name.toLowerCase() !== device.model.toLowerCase() && name !== device.serial);
+}
+
+function parseDevices(output) {
+  return output.split(/\r?\n/).flatMap(line => {
+    const [serial, state, ...fields] = line.trim().split(/\s+/);
+    if (!serialPattern.test(serial) || !['device', 'unauthorized', 'offline', 'recovery', 'sideload', 'bootloader', 'no'].includes(state)) return [];
+    const model = fields.find(field => field.startsWith('model:'))?.slice(6).replaceAll('_', ' ');
+    const transport = fields.some(field => field.startsWith('usb:')) ? 'usb'
+      : serial.includes(':') || serial.endsWith('._adb-tls-connect._tcp') || serial.startsWith('emulator-') ? 'other' : 'unknown';
+    const displayName = model && knownNames.get(model.toUpperCase().replace(/ +/g, '-'));
+    return [{ serial, state, model: model || serial, transport, ...(displayName && { displayName }) }];
+  });
+}
 
 class DeviceManager extends EventEmitter {
-  constructor() {
+  constructor(onTool, runAdb = tools.runAdb) {
     super();
-    this.devices = [];
-    this.deviceCache = new Map();
-    this.pollingTimer = null;
-    this.isPolling = false;
-    this.adbVersionInfo = null;
+    this.onTool = onTool;
+    this.runAdb = runAdb;
+    this.snapshot = { devices: [], error: '', source: null, scanning: true };
+    this.generation = 0;
+    this.scan = null;
+    this.names = new Map();
   }
 
-  resolveAdbPath() {
-    const config = configManager.getAll();
-    const mode = config.adbMode || 'bundled';
-
-    if (mode === 'custom' && config.customAdbPath && fs.existsSync(config.customAdbPath)) {
-      return config.customAdbPath;
-    }
-
-    if (mode === 'system') {
-      return 'adb.exe';
-    }
-
-    // Bundled mode (default)
-    const candidateDirs = [
-      process.resourcesPath ? path.resolve(process.resourcesPath, 'bin', 'adb.exe') : null,
-      path.resolve(__dirname, '..', '..', '..', 'bin', 'adb.exe'),
-      path.resolve(__dirname, '..', '..', '..', 'Gnirehtet', 'adb.exe'),
-      path.resolve(process.cwd(), 'bin', 'adb.exe'),
-      path.resolve(process.cwd(), 'Gnirehtet', 'adb.exe'),
-      'adb.exe'
-    ].filter(Boolean);
-
-    for (const p of candidateDirs) {
-      if (fs.existsSync(p)) {
-        return p;
-      }
-    }
-    return 'adb.exe';
+  publish(next) {
+    if (JSON.stringify(next) === JSON.stringify(this.snapshot)) return;
+    this.snapshot = next;
+    this.emit('changed', this.snapshot);
   }
 
-  getAdbPath() {
-    return this.resolveAdbPath();
-  }
-
-  execAdb(args, timeout = 5000) {
-    return new Promise((resolve, reject) => {
-      const adbPath = this.resolveAdbPath();
-      execFile(adbPath, args, { timeout, windowsHide: true }, (err, stdout, stderr) => {
-        if (err) {
-          return reject(err);
-        }
-        resolve({ stdout: stdout ? stdout.trim() : '', stderr: stderr ? stderr.trim() : '' });
-      });
+  applyNames(next) {
+    if (this.snapshot.source !== next.source) this.names.clear();
+    const ready = new Map(next.devices.filter(device => device.state === 'device').map(device => [device.serial, device.model]));
+    for (const [serial, entry] of this.names) {
+      if (ready.get(serial) !== entry.model) this.names.delete(serial);
+    }
+    next.devices = next.devices.map(device => {
+      const name = this.names.get(device.serial)?.name;
+      return name ? { ...device, displayName: name } : device;
     });
   }
 
-  async checkAdbVersion() {
-    try {
-      const { stdout } = await this.execAdb(['version']);
-      this.adbVersionInfo = stdout;
-      return { success: true, version: stdout };
-    } catch (err) {
-      return { success: false, error: err.message };
+  enrichNames(devices, source, generation) {
+    for (const device of devices) {
+      if (device.state !== 'device' || device.displayName || this.names.has(device.serial)) continue;
+      const entry = { model: device.model };
+      this.names.set(device.serial, entry);
+      void Promise.resolve().then(() => this.runAdb(source, ['-s', device.serial, 'shell', nameQuery], 1800))
+        .then(output => {
+          if (generation !== this.generation || this.names.get(device.serial) !== entry) return;
+          const name = firstMarketingName(output, device);
+          if (!name) return;
+          entry.name = name;
+          this.publish({ ...this.snapshot, devices: this.snapshot.devices.map(item =>
+            item.serial === device.serial ? { ...item, displayName: name } : item) });
+        }).catch(() => {});
     }
   }
 
-  async getDevices() {
-    try {
-      const { stdout } = await this.execAdb(['devices', '-l']);
-      const lines = stdout.split(/\r?\n/);
-      const devices = [];
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith('List of devices attached')) continue;
-
-        const parts = trimmed.split(/\s+/);
-        if (parts.length >= 2) {
-          const serial = parts[0];
-          const state = parts[1];
-
-          let model = '';
-          let product = '';
-          for (let i = 2; i < parts.length; i++) {
-            if (parts[i].startsWith('model:')) {
-              model = parts[i].substring('model:'.length).replace(/_/g, ' ');
-            } else if (parts[i].startsWith('product:')) {
-              product = parts[i].substring('product:'.length);
-            }
-          }
-
-          let cached = this.deviceCache.get(serial) || {};
-          let detailedModel = cached.model || model || serial;
-          let androidVersion = cached.version || '';
-
-          if (state === 'device' && (!cached.model || !cached.version)) {
-            try {
-              const [mRes, vRes] = await Promise.allSettled([
-                this.execAdb(['-s', serial, 'shell', 'getprop', 'ro.product.model'], 2000),
-                this.execAdb(['-s', serial, 'shell', 'getprop', 'ro.build.version.release'], 2000)
-              ]);
-              if (mRes.status === 'fulfilled' && mRes.value.stdout) {
-                detailedModel = mRes.value.stdout;
-              }
-              if (vRes.status === 'fulfilled' && vRes.value.stdout) {
-                androidVersion = vRes.value.stdout;
-              }
-              this.deviceCache.set(serial, { model: detailedModel, version: androidVersion });
-            } catch {
-              // Ignore
-            }
-          }
-
-          devices.push({
-            serial,
-            state,
-            model: detailedModel,
-            product,
-            androidVersion
-          });
-        }
-      }
-
-      const prevSerials = this.devices.map(d => `${d.serial}:${d.state}`).sort().join(',');
-      const currSerials = devices.map(d => `${d.serial}:${d.state}`).sort().join(',');
-
-      this.devices = devices;
-
-      if (prevSerials !== currSerials) {
-        this.emit('devices-changed', devices);
-      }
-
-      return devices;
-    } catch (err) {
-      console.error('[DeviceManager] Error listing devices:', err.message);
-      return [];
-    }
-  }
-
-  // Targeted reverse tunnel removal ONLY for Gnirehtet - NEVER remove other tools' tunnels!
-  async removeGnirehtetTunnel(serial) {
-    try {
-      if (serial && serial !== 'all' && serial !== 'All Devices' && serial !== '全部设备 (AutoRun)') {
-        await this.execAdb(['-s', serial, 'reverse', '--remove', 'localabstract:gnirehtet'], 3000);
-      } else {
-        // If all devices / autorun, remove tunnel for each connected device individually
-        const devices = await this.getDevices();
-        await Promise.allSettled(
-          devices.map(d => this.execAdb(['-s', d.serial, 'reverse', '--remove', 'localabstract:gnirehtet'], 2000))
-        );
-      }
-      return { success: true };
-    } catch (err) {
-      // If tunnel doesn't exist, ignore
-      return { success: false, error: err.message };
-    }
-  }
-
-  // Safe ADB server restart (Only invoked after user confirms impact in UI)
-  async restartAdbServer() {
-    try {
-      await this.execAdb(['kill-server'], 5000);
-      await this.execAdb(['start-server'], 5000);
-      await this.getDevices();
-      return { success: true };
-    } catch (err) {
-      return { success: false, error: err.message };
-    }
-  }
-
-  startPolling(intervalMs = 2500) {
-    if (this.pollingTimer) return;
-    this.getDevices();
-    this.pollingTimer = setInterval(async () => {
-      if (this.isPolling) return;
-      this.isPolling = true;
+  async refresh() {
+    const generation = this.generation;
+    if (this.scan?.generation === generation) return this.scan.promise;
+    const promise = Promise.resolve().then(async () => {
+      let source;
+      let next;
       try {
-        await this.getDevices();
-      } finally {
-        this.isPolling = false;
+        source = this.onTool();
+        const output = await this.runAdb(source, ['devices', '-l']);
+        next = { devices: parseDevices(output), error: '', source, scanning: false };
+      } catch (error) {
+        next = { devices: [], error: error.message, source: source || null, scanning: false };
       }
-    }, intervalMs);
+      if (generation === this.generation) {
+        this.applyNames(next);
+        this.publish(next);
+        if (generation === this.generation && !next.error) this.enrichNames(next.devices, source, generation);
+      }
+      return this.snapshot;
+    }).finally(() => {
+      if (this.scan?.promise === promise) this.scan = null;
+    });
+    this.scan = { generation, promise };
+    return promise;
+  }
+
+  reset() {
+    this.generation += 1;
+    this.names.clear();
+    this.snapshot = { devices: [], error: '', source: null, scanning: true };
+    this.emit('changed', this.snapshot);
+    return this.refresh();
+  }
+
+  startPolling() {
+    void this.refresh();
+    this.timer = setInterval(() => void this.refresh(), 2500);
   }
 
   stopPolling() {
-    if (this.pollingTimer) {
-      clearInterval(this.pollingTimer);
-      this.pollingTimer = null;
-    }
+    clearInterval(this.timer);
+    this.generation += 1;
   }
 }
 
-module.exports = new DeviceManager();
+module.exports = { DeviceManager, parseDevices };

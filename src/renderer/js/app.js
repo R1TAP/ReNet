@@ -1,747 +1,499 @@
-// App Controller - State Machine & IPC Logic
-class AppController {
-  constructor() {
-    this.currentState = 'STOPPED';
-    this.devices = [];
-    this.currentDevice = null;
-    this.selectedSerial = ''; // serial or 'all'
-    this.timerInterval = null;
-    this.startTime = null;
-    this.config = {};
+const api = window.renetApi;
+const $ = id => document.getElementById(id);
+const nav = [...document.querySelectorAll('[data-page]')];
+const views = {
+  connection: ['网络共享', '通过 USB，把本电脑的网络共享给 Android。'],
+  diagnostics: ['诊断', '查看 ADB、中继参数和会话日志。'],
+  settings: ['设置', '管理网络参数、设备连接和托盘行为。']
+};
+const stateLabels = {
+  STOPPED: ['未开启', 'neutral'],
+  STARTING: ['启动中继', 'neutral'],
+  WAITING: ['等待 Android', 'neutral'],
+  CONNECTED: ['隧道已连接', 'good'],
+  STOPPING: ['正在停止', 'neutral'],
+  ERROR: ['需处理', 'error']
+};
+const adbLabels = { bundled: '内置 ADB', system: '系统 PATH', custom: '自定义 ADB' };
+let state;
+let dirty = false;
+let optionsKey;
+let toastTimer;
+let logCount = 0;
+let invokingShare = false;
+const seenLogs = [];
+const recentEvents = [];
+let readyDevices = new Map();
+let openedLog = false;
+const darkMode = matchMedia('(prefers-color-scheme: dark)');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const gridColors = {
+  light: { idle: [[0.12, 0.43, 0.56], [0.29, 0.66, 0.68]], linked: [[0.10, 0.55, 0.37], [0.35, 0.76, 0.54]] },
+  dark: { idle: [[0.28, 0.62, 0.96], [0.56, 0.82, 0.97]], linked: [[0.26, 0.87, 0.54], [0.62, 0.95, 0.74]] }
+};
+let grid;
 
-    this.dom = {
-      heroCard: document.getElementById('hero-card'),
-      heroIcon: document.getElementById('hero-icon'),
-      heroTitle: document.getElementById('hero-title'),
-      heroDeviceLabel: document.getElementById('hero-device-label'),
-      deviceSelect: document.getElementById('device-select'),
-      customDeviceBtn: document.getElementById('custom-device-btn'),
-      customDeviceText: document.getElementById('custom-device-text'),
-      customDeviceMenu: document.getElementById('custom-device-menu'),
-      heroSelectWrapper: document.getElementById('hero-select-wrapper'),
-      deviceCountChip: document.getElementById('device-count-chip'),
-      heroTimer: document.getElementById('hero-timer'),
-      btnToggleShare: document.getElementById('btn-toggle-share'),
-      btnToggleIcon: document.getElementById('btn-toggle-icon'),
-      btnToggleText: document.getElementById('btn-toggle-text'),
-      globalStatusChip: document.getElementById('global-status-chip'),
-      deviceName: document.getElementById('device-name'),
-      deviceSub: document.getElementById('device-sub'),
-      deviceChip: document.getElementById('device-chip'),
-      deviceChipsContainer: document.getElementById('device-chips-container'),
-      relayPortLabel: document.getElementById('relay-port-label'),
-      relayChip: document.getElementById('relay-chip'),
-      dnsLabel: document.getElementById('dns-label'),
-      dnsSub: document.getElementById('dns-sub'),
-      // Settings elements
-      settingDnsPreset: document.getElementById('setting-dns-preset'),
-      groupCustomDns: document.getElementById('group-custom-dns'),
-      settingCustomDns: document.getElementById('setting-custom-dns'),
-      settingPort: document.getElementById('setting-port'),
-      settingAdbMode: document.getElementById('setting-adb-mode'),
-      groupCustomAdb: document.getElementById('group-custom-adb'),
-      settingCustomAdb: document.getElementById('setting-custom-adb'),
-      settingAutoConnect: document.getElementById('setting-auto-connect'),
-      settingMinimizeTray: document.getElementById('setting-minimize-tray'),
-      settingAutoStart: document.getElementById('setting-auto-start'),
-      btnSaveSettings: document.getElementById('btn-save-settings'),
-      // Diagnostics buttons
-      btnDiagAdbVer: document.getElementById('btn-diag-adb-ver'),
-      btnDiagRemoveTunnel: document.getElementById('btn-diag-remove-tunnel'),
-      btnDiagCopyInfo: document.getElementById('btn-diag-copy-info'),
-      btnDiagRestartAdb: document.getElementById('btn-diag-restart-adb')
-    };
-
-    this.init();
-  }
-
-  async init() {
-    this.initHeroFluid();
-    this.bindEvents();
-    this.initCustomDeviceDropdown();
-    this.bindDiagnostics();
-    await this.loadConfig();
-    await this.loadDevices();
-    await this.loadStatus();
-    this.subscribeEvents();
-  }
-
-  initHeroFluid() {
-    const heroCard = this.dom.heroCard;
-    if (!heroCard || typeof HeroFluidGrid === 'undefined') return;
+function updateGrid() {
+  const visible = Boolean(state?.windowVisible && !document.hidden && !$('connection').hidden);
+  if (visible && grid === undefined) {
     try {
-      this.fluidGrid = new HeroFluidGrid(heroCard, {
-        pixelSize: 6.5,
-        pixelGap: 2.0,
-        threshold: 0.87,
-        speed: 0.20,
-        color1: [90 / 255, 175 / 255, 255 / 255],
-        color2: [220 / 255, 240 / 255, 255 / 255],
-        tileAlpha: 0.85
-      });
-      if (this.fluidGrid && this.fluidGrid.canvas) {
-        this.fluidGrid.canvas.style.opacity = '0.40';
-      }
-    } catch (err) {
-      console.warn('HeroFluidGrid init error:', err);
+      grid = new HeroFluidGrid($('connection-grid'));
+    } catch (error) {
+      console.warn('Connection grid unavailable:', error);
+      grid = null;
     }
   }
-
-  bindEvents() {
-    this.dom.btnToggleShare.addEventListener('click', () => this.handleToggleShare());
-    this.dom.btnSaveSettings.addEventListener('click', () => this.handleSaveSettings());
-    this.dom.deviceSelect?.addEventListener('change', (e) => this.handleDeviceSelected(e.target.value));
-  }
-
-  bindDiagnostics() {
-    this.dom.btnDiagAdbVer?.addEventListener('click', async () => {
-      const res = await window.renetApi.checkAdbVersion();
-      if (res.success) {
-        window.renetUI.showToast(`ADB 版本: ${res.version.split('\n')[0]}`);
-        window.renetLog.append({ level: 'info', text: `[诊断] ADB 版本信息: \n${res.version}` });
-      } else {
-        window.renetUI.showToast(`检测失败: ${res.error}`);
-      }
-    });
-
-    this.dom.btnDiagRemoveTunnel?.addEventListener('click', async () => {
-      const serial = this.currentDevice?.serial || null;
-      window.renetLog.append({ level: 'info', text: `[诊断] 正在精准清理专属隧道 localabstract:gnirehtet...` });
-      window.renetUI.showToast('正在清理 ReNet 专属网络隧道...');
-      await window.renetApi.stopSharing();
-      window.renetUI.showToast('专属隧道已清理完毕');
-    });
-
-    this.dom.btnDiagCopyInfo?.addEventListener('click', async () => {
-      const diag = await window.renetApi.getDiagnostics();
-      const report = JSON.stringify(diag, null, 2);
-      try {
-        await navigator.clipboard.writeText(report);
-        window.renetUI.showToast('完整诊断信息已复制到剪贴板');
-        window.renetLog.append({ level: 'info', text: '[诊断] 诊断报告已导出' });
-      } catch {
-        window.renetUI.showToast('复制失败');
-      }
-    });
-
-    // Safe ADB Server restart with explicit confirmation dialog
-    this.dom.btnDiagRestartAdb?.addEventListener('click', () => {
-      window.renetUI.showConfirm({
-        title: '⚠️ 确认重启 ADB 调试服务？',
-        message: '重启 ADB 服务将强制中断当前电脑上所有正在使用 ADB 的外部工具（如 Android Studio、HBuilderX、投屏软件或调试器等）。确认要继续吗？',
-        onConfirm: async () => {
-          window.renetUI.showToast('正在重启 ADB 服务...');
-          window.renetLog.append({ level: 'warn', text: '[警告] 用户确认：正在重启全局 ADB 服务...' });
-          const res = await window.renetApi.restartAdbServer();
-          if (res.success) {
-            window.renetUI.showToast('ADB 服务已成功重启');
-            window.renetLog.append({ level: 'info', text: '[ReNet] ADB 服务重启成功' });
-            await this.loadDevices();
-          } else {
-            window.renetUI.showToast(`ADB 重启失败: ${res.error}`);
-          }
-        }
-      });
-    });
-  }
-
-  subscribeEvents() {
-    window.renetApi.onStateChanged((data) => this.handleStateChanged(data));
-    window.renetApi.onDevicesChanged((devices) => this.handleDevicesChanged(devices));
-    window.renetApi.onLog((entry) => window.renetLog.append(entry));
-  }
-
-  async loadConfig() {
-    try {
-      this.config = await window.renetApi.getConfig();
-      if (this.config.selectedDevice) {
-        this.selectedSerial = this.config.selectedDevice;
-      }
-      this.populateSettingsForm();
-      this.updateDnsDisplay();
-      if (this.config.port) {
-        this.dom.relayPortLabel.textContent = `127.0.0.1:${this.config.port}`;
-      }
-    } catch (err) {
-      console.error('Failed to load config:', err);
-    }
-  }
-
-  populateSettingsForm() {
-    const dns = this.config.dns || '';
-    const presetOptions = ['223.5.5.5,119.29.29.29', '8.8.8.8,8.8.4.4', '1.1.1.1,1.0.0.1', '180.76.76.76'];
-
-    if (presetOptions.includes(dns)) {
-      this.dom.settingDnsPreset.value = dns;
-      this.dom.groupCustomDns.style.display = 'none';
-    } else {
-      this.dom.settingDnsPreset.value = 'custom';
-      this.dom.settingCustomDns.value = dns;
-      this.dom.groupCustomDns.style.display = 'flex';
-    }
-
-    this.dom.settingPort.value = this.config.port || 31416;
-    this.dom.settingAdbMode.value = this.config.adbMode || 'bundled';
-    this.dom.groupCustomAdb.style.display = this.dom.settingAdbMode.value === 'custom' ? 'flex' : 'none';
-    this.dom.settingCustomAdb.value = this.config.customAdbPath || '';
-    this.dom.settingAutoConnect.checked = !!this.config.autoConnect;
-    this.dom.settingMinimizeTray.checked = this.config.minimizeToTray !== false;
-    this.dom.settingAutoStart.checked = !!this.config.autoStart;
-  }
-
-  updateDnsDisplay() {
-    const dns = this.config.dns || '223.5.5.5,119.29.29.29';
-    if (dns.includes('223.5.5.5')) {
-      this.dom.dnsLabel.textContent = '阿里公共 DNS';
-    } else if (dns.includes('8.8.8.8')) {
-      this.dom.dnsLabel.textContent = 'Google Public DNS';
-    } else if (dns.includes('1.1.1.1')) {
-      this.dom.dnsLabel.textContent = 'Cloudflare DNS';
-    } else {
-      this.dom.dnsLabel.textContent = '自定义 DNS';
-    }
-    this.dom.dnsSub.textContent = dns;
-  }
-
-  async handleSaveSettings() {
-    let selectedDns = this.dom.settingDnsPreset.value;
-    if (selectedDns === 'custom') {
-      selectedDns = this.dom.settingCustomDns.value.trim() || '223.5.5.5';
-    }
-
-    const port = parseInt(this.dom.settingPort.value, 10) || 31416;
-    const adbMode = this.dom.settingAdbMode.value;
-    const customAdbPath = this.dom.settingCustomAdb.value.trim();
-    const autoConnect = this.dom.settingAutoConnect.checked;
-    const minimizeToTray = this.dom.settingMinimizeTray.checked;
-    const autoStart = this.dom.settingAutoStart.checked;
-
-    const newConfig = {
-      dns: selectedDns,
-      port,
-      adbMode,
-      customAdbPath,
-      autoConnect,
-      minimizeToTray,
-      autoStart
-    };
-
-    const success = await window.renetApi.saveConfig(newConfig);
-    if (success) {
-      this.config = { ...this.config, ...newConfig };
-      this.updateDnsDisplay();
-      this.dom.relayPortLabel.textContent = `127.0.0.1:${port}`;
-      window.renetUI.closeSettings();
-      window.renetUI.showToast('配置已安全保存');
-    } else {
-      window.renetUI.showToast('配置保存失败');
-    }
-  }
-
-  async loadDevices() {
-    try {
-      const devices = await window.renetApi.getDevices();
-      this.handleDevicesChanged(devices);
-    } catch (err) {
-      console.error('Failed to get devices:', err);
-    }
-  }
-
-  handleDeviceSelected(serial) {
-    if (this.currentState === 'RUNNING' || this.currentState === 'STARTING') {
-      window.renetUI.showToast('共享运行中，停止后可切换目标设备');
-      return;
-    }
-    this.selectedSerial = serial;
-    window.renetApi.saveConfig({ selectedDevice: serial });
-    this.updateDeviceView();
-  }
-
-  handleDevicesChanged(devices) {
-    this.devices = devices || [];
-
-    // 1. Update device count chip
-    if (this.dom.deviceCountChip) {
-      this.dom.deviceCountChip.textContent = `${this.devices.length} 台设备`;
-      this.dom.deviceCountChip.className = this.devices.length > 0 ? 'm3-chip active' : 'm3-chip idle';
-    }
-
-    // 2. Clear and rebuild select dropdown options safely
-    const select = this.dom.deviceSelect;
-    if (select) {
-      while (select.firstChild) {
-        select.removeChild(select.firstChild);
-      }
-
-      if (this.devices.length === 0) {
-        const opt = document.createElement('option');
-        opt.value = '';
-        opt.textContent = '等待 Android 设备接入...';
-        select.appendChild(opt);
-        this.selectedSerial = '';
-      } else {
-        for (const dev of this.devices) {
-          const opt = document.createElement('option');
-          opt.value = dev.serial;
-          const statusText = dev.state === 'device' ? '就绪' : '⚠️未授权';
-          const modelName = dev.model || dev.serial;
-          opt.textContent = `📱 ${modelName} (${dev.serial}) - ${statusText}`;
-          select.appendChild(opt);
-        }
-
-        // Add "All Devices" option
-        const allOpt = document.createElement('option');
-        allOpt.value = 'all';
-        allOpt.textContent = `🌐 全部设备 (${this.devices.length}台全部共享 / AutoRun)`;
-        select.appendChild(allOpt);
-
-        // Determine which option should be selected
-        const hasCurrentSelection = this.selectedSerial === 'all' || this.devices.some(d => d.serial === this.selectedSerial);
-        if (!hasCurrentSelection) {
-          if (this.config.selectedDevice && (this.config.selectedDevice === 'all' || this.devices.some(d => d.serial === this.config.selectedDevice))) {
-            this.selectedSerial = this.config.selectedDevice;
-          } else {
-            const firstReady = this.devices.find(d => d.state === 'device');
-            this.selectedSerial = firstReady ? firstReady.serial : this.devices[0].serial;
-          }
-        }
-        select.value = this.selectedSerial;
-      }
-    }
-
-    // 3. Rebuild quick chips in device card safely
-    const chipsContainer = this.dom.deviceChipsContainer;
-    if (chipsContainer) {
-      while (chipsContainer.firstChild) {
-        chipsContainer.removeChild(chipsContainer.firstChild);
-      }
-
-      if (this.devices.length > 0) {
-        for (const dev of this.devices) {
-          const chip = document.createElement('button');
-          chip.type = 'button';
-          chip.className = `device-quick-chip ${dev.serial === this.selectedSerial ? 'active' : ''}`;
-          chip.dataset.serial = dev.serial;
-          const unauthMarker = dev.state === 'unauthorized' ? ' ⚠️' : '';
-          chip.textContent = `📱 ${dev.model || dev.serial}${unauthMarker}`;
-          chip.title = `${dev.model || dev.serial} (${dev.serial}) - ${dev.state === 'device' ? '调试就绪' : '未授权'}`;
-          chip.addEventListener('click', () => {
-            this.handleDeviceSelected(dev.serial);
-            if (this.dom.deviceSelect) this.dom.deviceSelect.value = dev.serial;
-          });
-          chipsContainer.appendChild(chip);
-        }
-
-        if (this.devices.length > 1) {
-          const allChip = document.createElement('button');
-          allChip.type = 'button';
-          allChip.className = `device-quick-chip ${this.selectedSerial === 'all' ? 'active' : ''}`;
-          allChip.dataset.serial = 'all';
-          allChip.textContent = '🌐 全部设备';
-          allChip.title = '同时为所有已连接设备共享网络 (AutoRun)';
-          allChip.addEventListener('click', () => {
-            this.handleDeviceSelected('all');
-            if (this.dom.deviceSelect) this.dom.deviceSelect.value = 'all';
-          });
-          chipsContainer.appendChild(allChip);
-        }
-      }
-    }
-
-    this.updateDeviceView();
-  }
-
-  updateDeviceView() {
-    // Synchronize select value
-    if (this.dom.deviceSelect && this.selectedSerial) {
-      this.dom.deviceSelect.value = this.selectedSerial;
-    }
-
-    // Synchronize custom dropdown
-    this.syncCustomDeviceDropdown();
-
-    // Synchronize chips active state
-    if (this.dom.deviceChipsContainer) {
-      const chips = this.dom.deviceChipsContainer.querySelectorAll('.device-quick-chip');
-      chips.forEach(chip => {
-        if (chip.dataset.serial === this.selectedSerial) {
-          chip.classList.add('active');
-        } else {
-          chip.classList.remove('active');
-        }
-      });
-    }
-
-    if (this.devices.length === 0) {
-      this.dom.deviceName.textContent = '未检测到设备';
-      this.dom.deviceSub.textContent = '请通过 USB 数据线连接手机并开启 USB 调试';
-      this.dom.deviceChip.className = 'm3-chip idle';
-      this.dom.deviceChip.textContent = '未连接';
-      if (this.currentState === 'STOPPED') {
-        this.dom.heroDeviceLabel.textContent = '未检测到可用 Android 设备';
-      }
-      this.currentDevice = null;
-      return;
-    }
-
-    if (this.selectedSerial === 'all') {
-      this.currentDevice = { serial: 'all', model: '全部设备 (AutoRun)', state: 'device' };
-      this.dom.deviceName.textContent = '全部已连接设备 (AutoRun)';
-      this.dom.deviceSub.textContent = `共 ${this.devices.length} 台设备，将自动探测并全量共享网络代理`;
-      this.dom.deviceChip.className = 'm3-chip active';
-      this.dom.deviceChip.textContent = '全部共享';
-
-      if (this.currentState === 'STOPPED') {
-        this.dom.heroDeviceLabel.textContent = '就绪 • 自动探测全量共享网络代理';
-      }
-      return;
-    }
-
-    const device = this.devices.find(d => d.serial === this.selectedSerial) || this.devices[0];
-    this.currentDevice = device;
-
-    if (!device) return;
-
-    if (device.state === 'unauthorized') {
-      this.dom.deviceName.textContent = device.model || device.serial;
-      this.dom.deviceSub.textContent = '⚠ 手机未授权！请在手机屏幕上点击【始终允许】';
-      this.dom.deviceChip.className = 'm3-chip warning';
-      this.dom.deviceChip.textContent = '未授权';
-      if (this.currentState === 'STOPPED') {
-        this.dom.heroDeviceLabel.textContent = '⚠ 手机未授权，请在屏幕上点击【始终允许】';
-      }
-    } else if (device.state === 'device') {
-      const model = device.model || device.serial;
-      const verText = device.androidVersion ? `Android ${device.androidVersion} • ` : '';
-      const prodText = device.product ? `${device.product} • ` : '';
-      this.dom.deviceName.textContent = model;
-      this.dom.deviceSub.textContent = `${verText}${prodText}USB 调试已就绪`;
-      this.dom.deviceChip.className = 'm3-chip active';
-      this.dom.deviceChip.textContent = '已连接';
-
-      if (this.currentState === 'STOPPED') {
-        this.dom.heroDeviceLabel.textContent = `${verText}${prodText}USB 调试已就绪`;
-      }
-    }
-  }
-
-  async loadStatus() {
-    try {
-      const status = await window.renetApi.getStatus();
-      this.handleStateChanged(status);
-    } catch (err) {
-      console.error('Failed to get status:', err);
-    }
-  }
-
-  handleStateChanged(data) {
-    this.currentState = data.state || 'STOPPED';
-
-    if (this.currentState === 'RUNNING') {
-      if (this.dom.deviceSelect) this.dom.deviceSelect.disabled = true;
-      if (this.dom.customDeviceBtn) this.dom.customDeviceBtn.disabled = true;
-      this.closeCustomDeviceMenu();
-      if (this.dom.deviceChipsContainer) {
-        this.dom.deviceChipsContainer.querySelectorAll('.device-quick-chip').forEach(c => c.disabled = true);
-      }
-
-      this.dom.heroCard.classList.add('running');
-      this.dom.heroTitle.textContent = '正在给手机共享网络';
-      const activeDevName = (data.device === 'all' || data.device === 'All Devices' || data.device === '全部设备 (AutoRun)')
-        ? '全部设备 (AutoRun)'
-        : (this.currentDevice?.model || data.device || 'Android 设备');
-      this.dom.heroDeviceLabel.textContent = `已建立隧道: ${activeDevName}`;
-
-      this.dom.btnToggleShare.className = 'm3-btn success large-hero';
-      this.dom.btnToggleIcon.textContent = '■';
-      this.dom.btnToggleText.textContent = '断开网络共享';
-
-      this.dom.globalStatusChip.className = 'm3-chip active';
-      this.dom.globalStatusChip.textContent = '● 共享中';
-
-      this.dom.relayChip.className = 'm3-chip active';
-      this.dom.relayChip.textContent = '已建立';
-
-      this.startTime = data.startTime || Date.now();
-      this.startTimer();
-
-      if (this.fluidGrid) {
-        this.fluidGrid.setOptions({
-          threshold: 0.85,
-          speed: 0.20,
-          pixelSize: 6.5,
-          pixelGap: 2.0
-        });
-        this.fluidGrid.setThemeState([50 / 255, 240 / 255, 140 / 255], [1.0, 1.0, 1.0]);
-      }
-    } else if (this.currentState === 'STARTING') {
-      if (this.dom.deviceSelect) this.dom.deviceSelect.disabled = true;
-      if (this.dom.customDeviceBtn) this.dom.customDeviceBtn.disabled = true;
-      this.closeCustomDeviceMenu();
-      if (this.dom.deviceChipsContainer) {
-        this.dom.deviceChipsContainer.querySelectorAll('.device-quick-chip').forEach(c => c.disabled = true);
-      }
-
-      this.dom.heroCard.classList.remove('running');
-      this.dom.heroTitle.textContent = '正在启动网络代理...';
-      this.dom.btnToggleShare.className = 'm3-btn tonal large-hero';
-      this.dom.btnToggleIcon.textContent = '◌';
-      this.dom.btnToggleText.textContent = '正在连接...';
-
-      this.dom.globalStatusChip.className = 'm3-chip warning';
-      this.dom.globalStatusChip.textContent = '◌ 连接中';
-
-      this.dom.relayChip.className = 'm3-chip warning';
-      this.dom.relayChip.textContent = '启动中';
-    } else if (this.currentState === 'STOPPING') {
-      if (this.dom.deviceSelect) this.dom.deviceSelect.disabled = true;
-      if (this.dom.customDeviceBtn) this.dom.customDeviceBtn.disabled = true;
-      this.closeCustomDeviceMenu();
-      this.dom.heroCard.classList.remove('running');
-      this.dom.heroTitle.textContent = '正在断开连接...';
-      this.dom.btnToggleShare.className = 'm3-btn tonal large-hero';
-      this.dom.btnToggleIcon.textContent = '◌';
-      this.dom.btnToggleText.textContent = '正在关闭...';
-    } else { // STOPPED or ERROR
-      if (this.dom.deviceSelect) this.dom.deviceSelect.disabled = false;
-      if (this.dom.customDeviceBtn) this.dom.customDeviceBtn.disabled = (this.devices.length === 0);
-      this.closeCustomDeviceMenu();
-      if (this.dom.deviceChipsContainer) {
-        this.dom.deviceChipsContainer.querySelectorAll('.device-quick-chip').forEach(c => c.disabled = false);
-      }
-
-      this.dom.heroCard.classList.remove('running');
-      this.dom.heroTitle.textContent = '网络共享未开启';
-
-      this.dom.btnToggleShare.className = 'm3-btn filled large-hero';
-      this.dom.btnToggleIcon.textContent = '▶';
-      this.dom.btnToggleText.textContent = '开启网络共享';
-
-      this.dom.globalStatusChip.className = 'm3-chip idle';
-      this.dom.globalStatusChip.textContent = '○ 空闲';
-
-      this.dom.relayChip.className = 'm3-chip idle';
-      this.dom.relayChip.textContent = '待命';
-
-      this.stopTimer();
-      this.updateDeviceView();
-
-      if (this.fluidGrid) {
-        this.fluidGrid.setOptions({
-          threshold: 0.87,
-          speed: 0.20,
-          pixelSize: 6.5,
-          pixelGap: 2.0
-        });
-        this.fluidGrid.setThemeState([90 / 255, 175 / 255, 255 / 255], [220 / 255, 240 / 255, 255 / 255]);
-      }
-    }
-  }
-
-  startTimer() {
-    this.stopTimer();
-    this.dom.heroTimer.style.display = 'inline';
-    this.updateTimerText();
-    this.timerInterval = setInterval(() => this.updateTimerText(), 1000);
-  }
-
-  stopTimer() {
-    if (this.timerInterval) {
-      clearInterval(this.timerInterval);
-      this.timerInterval = null;
-    }
-    this.dom.heroTimer.style.display = 'none';
-  }
-
-  updateTimerText() {
-    if (!this.startTime) return;
-    const diff = Math.floor((Date.now() - this.startTime) / 1000);
-    const h = String(Math.floor(diff / 3600)).padStart(2, '0');
-    const m = String(Math.floor((diff % 3600) / 60)).padStart(2, '0');
-    const s = String(diff % 60).padStart(2, '0');
-    this.dom.heroTimer.textContent = `• ${h}:${m}:${s}`;
-  }
-
-  async handleToggleShare() {
-    if (this.currentState === 'RUNNING' || this.currentState === 'STARTING') {
-      window.renetUI.showToast('正在断开网络共享...');
-      await window.renetApi.stopSharing();
-    } else {
-      if (this.devices.length === 0) {
-        window.renetUI.showToast('未检测到手机，请连接数据线并打开【USB 调试】');
-        return;
-      }
-
-      if (this.selectedSerial === 'all') {
-        const hasReady = this.devices.some(d => d.state === 'device');
-        if (!hasReady) {
-          window.renetUI.showToast('手机尚未授权调试，请在手机屏幕上确认授权');
-          return;
-        }
-
-        window.renetUI.showToast('正在为全部已连接设备开启网络共享 (AutoRun)...');
-        const result = await window.renetApi.startSharing({
-          serial: 'all',
-          dns: this.config.dns,
-          port: this.config.port,
-          route: this.config.route
-        });
-        this.checkStartResult(result);
-        return;
-      }
-
-      const targetDevice = this.devices.find(d => d.serial === this.selectedSerial) || this.devices.find(d => d.state === 'device');
-      if (!targetDevice) {
-        window.renetUI.showToast('未找到选中的设备，请重新选择');
-        return;
-      }
-
-      if (targetDevice.state === 'unauthorized') {
-        window.renetUI.showToast(`设备 ${targetDevice.model || targetDevice.serial} 尚未授权调试，请在手机屏幕上确认允许`);
-        return;
-      }
-
-      window.renetUI.showToast(`正在为 ${targetDevice.model || targetDevice.serial} 开启共享...`);
-      const result = await window.renetApi.startSharing({
-        serial: targetDevice.serial,
-        dns: this.config.dns,
-        port: this.config.port,
-        route: this.config.route
-      });
-      this.checkStartResult(result);
-    }
-  }
-
-  checkStartResult(result) {
-    if (!result.success) {
-      if (result.portOccupied && result.occupier) {
-        const occ = result.occupier;
-        window.renetUI.showConfirm({
-          title: '⚠️ 端口被外部程序占用',
-          message: `端口 ${this.config.port || 31416} 目前正被外部程序占用 (PID: ${occ.pid}, 名称: ${occ.name || '未知'})。\n路径: ${occ.path || '无'}\n\n是否需要手动尝试结束该进程？`,
-          onConfirm: async () => {
-            const killRes = await window.renetApi.killProcess(occ.pid);
-            if (killRes.success) {
-              window.renetUI.showToast('进程已结束，请重新点击开启网络共享');
-            } else {
-              window.renetUI.showToast('结束失败，请手动在任务管理器中排查');
-            }
-          }
-        });
-      } else {
-        window.renetUI.showToast(`启动失败: ${result.message}`);
-      }
-    }
-  }
-
-  initCustomDeviceDropdown() {
-    const btn = this.dom.customDeviceBtn;
-    const menu = this.dom.customDeviceMenu;
-    const wrapper = this.dom.heroSelectWrapper;
-
-    if (!btn || !menu) return;
-
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (this.currentState === 'RUNNING' || this.currentState === 'STARTING' || this.currentState === 'STOPPING') return;
-      if (this.devices.length === 0) return;
-      const isOpen = menu.style.display !== 'none';
-      if (isOpen) {
-        this.closeCustomDeviceMenu();
-      } else {
-        this.openCustomDeviceMenu();
-      }
-    });
-
-    document.addEventListener('click', (e) => {
-      if (wrapper && !wrapper.contains(e.target)) {
-        this.closeCustomDeviceMenu();
-      }
-    });
-
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        this.closeCustomDeviceMenu();
-      }
-    });
-  }
-
-  openCustomDeviceMenu() {
-    if (!this.dom.customDeviceMenu || !this.dom.customDeviceBtn) return;
-    this.dom.customDeviceMenu.style.display = 'flex';
-    this.dom.customDeviceBtn.classList.add('open');
-    this.dom.customDeviceBtn.setAttribute('aria-expanded', 'true');
-  }
-
-  closeCustomDeviceMenu() {
-    if (!this.dom.customDeviceMenu || !this.dom.customDeviceBtn) return;
-    this.dom.customDeviceMenu.style.display = 'none';
-    this.dom.customDeviceBtn.classList.remove('open');
-    this.dom.customDeviceBtn.setAttribute('aria-expanded', 'false');
-  }
-
-  syncCustomDeviceDropdown() {
-    const btn = this.dom.customDeviceBtn;
-    const textSpan = this.dom.customDeviceText;
-    const menu = this.dom.customDeviceMenu;
-    const select = this.dom.deviceSelect;
-
-    if (!btn || !textSpan || !menu || !select) return;
-
-    // 1. Update trigger text based on current selection
-    const selectedOption = select.options[select.selectedIndex];
-    if (selectedOption) {
-      textSpan.textContent = selectedOption.textContent;
-    } else {
-      textSpan.textContent = this.devices.length === 0 ? '等待 Android 设备接入...' : '选择共享设备...';
-    }
-
-    // 2. Rebuild menu items safely
-    while (menu.firstChild) {
-      menu.removeChild(menu.firstChild);
-    }
-
-    if (this.devices.length === 0) {
-      const emptyItem = document.createElement('div');
-      emptyItem.className = 'custom-dropdown-item';
-      emptyItem.style.opacity = '0.6';
-      emptyItem.style.cursor = 'default';
-      emptyItem.textContent = '等待 Android 设备接入...';
-      menu.appendChild(emptyItem);
-      btn.disabled = true;
-      return;
-    }
-
-    const isRunning = this.currentState === 'RUNNING' || this.currentState === 'STARTING' || this.currentState === 'STOPPING';
-    btn.disabled = isRunning;
-
-    for (let i = 0; i < select.options.length; i++) {
-      const opt = select.options[i];
-      const item = document.createElement('div');
-      item.className = 'custom-dropdown-item';
-      item.dataset.value = opt.value;
-      item.textContent = opt.textContent;
-
-      if (opt.value === this.selectedSerial) {
-        item.classList.add('selected');
-      }
-
-      item.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (this.currentState === 'RUNNING' || this.currentState === 'STARTING') {
-          window.renetUI.showToast('共享运行中，停止后可切换目标设备');
-          return;
-        }
-        select.value = opt.value;
-        this.handleDeviceSelected(opt.value);
-        this.closeCustomDeviceMenu();
-      });
-
-      menu.appendChild(item);
-    }
-  }
+  if (!grid) return;
+  const connection = state.session.connectedCount ? 'linked' : 'idle';
+  grid.setPalette(...gridColors[darkMode.matches ? 'dark' : 'light'][connection]);
+  grid.setEnabled(visible, !reducedMotion.matches);
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-  window.renetApp = new AppController();
+function openPage(name) {
+  for (const [page] of Object.entries(views)) $(page).hidden = page !== name;
+  $('settings-actions').hidden = name !== 'settings';
+  for (const button of nav) {
+    if (button.dataset.page === name) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
+  $('page-title').textContent = views[name][0];
+  $('page-description').textContent = views[name][1];
+  $('page-scroll').scrollTop = 0;
+  $('page-title').focus({ preventScroll: true });
+  updateGrid();
+}
+
+function setStatus(id, label, tone = 'neutral') {
+  const element = $(id);
+  if (element.textContent !== label) element.textContent = label;
+  element.dataset.tone = tone;
+}
+
+function toast(message, tone = 'neutral') {
+  if (!message) return;
+  const element = $('toast');
+  clearTimeout(toastTimer);
+  element.textContent = message;
+  element.dataset.tone = tone;
+  element.hidden = false;
+  toastTimer = setTimeout(() => { element.hidden = true; }, 5100);
+}
+
+function targetOptions(selected, devices) {
+  const select = $('target');
+  const options = [];
+  if (!devices.length || !selected) options.push(['', devices.length ? '选择设备' : '等待设备接入']);
+  if (selected && selected !== 'all' && !devices.some(device => device.serial === selected)) {
+    options.push([selected, '上次选择的设备未接入']);
+  }
+  for (const device of devices) {
+    const status = { device: '', unauthorized: ' · 未授权', offline: ' · 离线' }[device.state] ?? ' · 不可用';
+    options.push([device.serial, (device.displayName || device.model) + status]);
+  }
+  if (devices.length || selected === 'all') options.push(['all', '全部已授权设备']);
+  const key = JSON.stringify(options);
+  if (key !== optionsKey) {
+    optionsKey = key;
+    for (const option of [...select.options]) option.remove();
+    select.append(...options.map(([value, label]) => {
+      const option = document.createElement('option');
+      const text = document.createElement('span');
+      option.value = value;
+      option.title = label;
+      text.className = 'option-label';
+      text.textContent = label;
+      option.append(text);
+      return option;
+    }));
+  }
+  select.value = selected || '';
+  select.title = select.selectedOptions[0]?.textContent || '';
+}
+
+function deviceStatus(deviceState, selected, session) {
+  if (deviceState.scanning) return ['正在检查', 'neutral', '正在读取 ADB 设备列表。'];
+  if (deviceState.error) {
+    const serviceError = /无法读取 ADB 服务状态|failed to check server version|protocol fault|cannot connect to daemon|cannot start server|failed to start daemon/i.test(deviceState.error);
+    return ['ADB 不可用', 'error', serviceError
+      ? '无法连接 ADB 服务。可在设置中测试或切换来源，并在诊断页查看详情。' : deviceState.error];
+  }
+  const devices = deviceState.devices;
+  if (selected === 'all') {
+    const ready = devices.filter(item => item.state === 'device').length;
+    if (ready) return [ready + ' 台已授权', 'good', session.active
+      ? '已启动全部设备模式。' : '共享期间，新接入并完成授权的设备也可加入。'];
+  }
+  const target = devices.find(item => item.serial === selected) ||
+    (selected === 'all' ? devices[0] : null);
+  if (!target) return ['未接入', 'neutral', devices.length
+    ? '请选择要共享的设备，或重新接入上次选择的设备。'
+    : '接上 USB 数据线，并开启 USB 调试。'];
+  if (target.state === 'unauthorized') return ['等待 USB 授权', 'warn', '请在 Android 上确认「允许 USB 调试」。'];
+  if (target.state === 'offline') return ['设备离线', 'warn', '请解锁设备，或重新插拔数据线。'];
+  if (target.state !== 'device') return ['设备当前不可用', 'warn', '请将设备正常启动后重新连接。'];
+  return ['ADB 已就绪', 'good', 'USB 调试已授权。'];
+}
+
+function render(next) {
+  state = next;
+  const { version, session, config, device, restartingAdb } = state;
+  $('version').textContent = 'v' + version;
+  const [statusLabel, statusTone] = stateLabels[session.state];
+  setStatus('global-status', statusLabel, statusTone);
+  const changing = ['STARTING', 'WAITING', 'STOPPING'].includes(session.state);
+  $('transfer-path').dataset.tone = session.error ? 'error' : changing ? 'warn' : statusTone;
+  const selected = session.parameters?.serial || config.selectedDevice ||
+    device.devices.find(item => item.state === 'device')?.serial || device.devices[0]?.serial || '';
+  targetOptions(selected, device.devices);
+  const availability = deviceStatus(device, selected, session);
+  recordDeviceEvents(device);
+  setStatus('check-device', availability[0], availability[1]);
+  $('device-hint').textContent = availability[2];
+  $('target').disabled = session.active || restartingAdb || !device.devices.length;
+  const ready = device.devices.some(item => item.state === 'device' && (selected === 'all' || item.serial === selected));
+  $('share').disabled = invokingShare || restartingAdb ||
+    (session.active ? session.state === 'STOPPING' && !session.error : !ready || Boolean(device.error));
+  $('share').classList.toggle('destructive', session.active);
+  $('share-text').textContent = session.state === 'STOPPING' ? (session.error ? '重试停止' : '正在停止')
+    : session.active ? '停止共享' : '开始共享';
+  $('share-icon').setAttribute('href', session.active ? '#icon-stop' : '#icon-play');
+
+  const parameters = session.parameters || config;
+  setStatus('check-relay', session.relayReady ? '已监听 · ' + parameters.port
+    : session.state === 'STARTING' ? '正在启动' : '未监听', session.relayReady ? 'good' : 'neutral');
+  const count = session.connectedCount;
+  setStatus('check-tunnel', count ? count + ' 条已连接' : session.state === 'WAITING' ? '等待连接' : '未连接',
+    count ? 'good' : 'neutral');
+  const hint = session.error || (session.state === 'WAITING'
+    ? '请查看 Android 是否弹出 VPN 连接请求。在设备确认后，ReNet 才会显示隧道已连接。'
+    : !session.active && session.pendingCount ? '检测到上次共享的残留记录，可在诊断页清理。' : '');
+  const feedback = $('connection-feedback');
+  feedback.hidden = !hint;
+  setStatus('connection-feedback', hint, session.error ? 'error' : !session.active && session.pendingCount ? 'warn' : 'neutral');
+
+  const displayClients = session.clients.length > 0 && (session.parameters?.serial === 'all' || session.clients.some(item => item.error));
+  $('client-section').hidden = !displayClients;
+  $('client-count').textContent = session.connectedCount + ' 条活跃隧道';
+  if (displayClients) {
+    const phases = { preparing: '正在准备', 'starting-vpn': '正在请求 VPN', 'waiting-vpn': '已发起 VPN 请求', offline: '设备离线', error: '启动失败' };
+    $('clients').replaceChildren(...session.clients.map(item => {
+      const row = document.createElement('li');
+      const label = document.createElement('span');
+      const result = document.createElement('span');
+      label.textContent = device.devices.find(candidate => candidate.serial === item.serial)?.displayName || item.model;
+      result.textContent = item.error || phases[item.phase];
+      result.dataset.tone = item.error ? 'error' : 'neutral';
+      row.append(label, result);
+      return row;
+    }));
+  }
+  $('duration').hidden = !session.startTime;
+  updateDuration();
+  $('adb-source').textContent = adbLabels[parameters.adbMode || config.adbMode];
+  $('relay-port').textContent = parameters.port;
+  const dns = $('dns-current');
+  if (dns.title !== parameters.dns) {
+    dns.title = parameters.dns;
+    dns.replaceChildren(...parameters.dns.split(',').map((address, index) => {
+      const line = document.createElement('span');
+      line.textContent = address.trim();
+      if (index > 0) line.className = 'parameter-detail';
+      return line;
+    }));
+  }
+  $('pending-count').textContent = session.pendingCount;
+  $('parameters-mode').textContent = session.active ? '本次会话' : '下次生效';
+  renderDiagnosticHint(session, availability);
+  $('restart-adb').disabled = session.active || restartingAdb;
+  $('clean-tunnels').disabled = restartingAdb || !session.pendingCount;
+  $('settings-notice').textContent = session.active ? '网络参数和 ADB 来源将于下次共享生效。' : '';
+  if (!dirty) populateForm(config);
+  updateGrid();
+}
+
+function updateDuration() {
+  if (!state?.session.startTime) return;
+  const seconds = Math.max(0, Math.floor((Date.now() - state.session.startTime) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  $('duration').textContent = '已连接 ' + [Math.floor(minutes / 60), minutes % 60, seconds % 60]
+    .map(value => String(value).padStart(2, '0')).join(':');
+}
+
+function syncFields() {
+  $('dns-custom-field').hidden = $('setting-dns-preset').value !== 'custom';
+  $('adb-custom-field').hidden = $('setting-adb').value !== 'custom';
+}
+
+function populateForm(config) {
+  const isPreset = [...$('setting-dns-preset').options].some(option => option.value === config.dns);
+  $('setting-dns-preset').value = isPreset ? config.dns : 'custom';
+  $('setting-dns').value = isPreset ? '' : config.dns;
+  $('setting-port').value = config.port;
+  $('setting-route').value = config.route;
+  $('setting-adb').value = config.adbMode;
+  $('setting-adb-path').value = config.customAdbPath;
+  $('setting-theme').value = config.theme;
+  $('setting-connect').checked = config.autoConnect;
+  $('setting-tray').checked = config.minimizeToTray;
+  $('setting-login').checked = config.autoStart;
+  $('setting-login').disabled = !state.loginEnabled;
+  $('login-hint').textContent = state.loginEnabled ? '启动后静默停留在托盘。' : '此选项在便携包中可用。';
+  syncFields();
+}
+
+function renderDiagnosticHint(session, availability) {
+  let message = session.error;
+  let tone = 'error';
+  if (!message && ['warn', 'error'].includes(availability[1])) {
+    [, tone, message] = availability;
+    const error = state.device.error;
+    if (error && message !== error) message += ' ' + error;
+  }
+  if (!message && session.state === 'WAITING') {
+    message = '中继已监听，Android 隧道尚未接入。请检查设备上的 VPN 授权。';
+    tone = 'warn';
+  }
+  if (!message && session.pendingCount) {
+    message = '存在待清理的共享记录。确认原设备已接入后，可选择「清理残留」。';
+    tone = 'warn';
+  }
+  $('diagnostic-hint').hidden = !message;
+  setStatus('diagnostic-hint', message || '', tone);
+}
+
+function logRow(timestamp, message, tone, level) {
+  const row = document.createElement('li');
+  const time = document.createElement('time');
+  const date = new Date(timestamp);
+  time.textContent = date.toLocaleTimeString('zh-CN', { hour12: false });
+  time.dateTime = date.toISOString();
+  row.append(time);
+  if (level) {
+    const label = document.createElement('span');
+    label.className = 'log-level';
+    label.textContent = level;
+    label.dataset.tone = tone;
+    row.append(label);
+  }
+  const body = document.createElement('span');
+  body.className = 'log-message';
+  body.textContent = message;
+  if (!level) body.dataset.tone = tone;
+  row.append(body);
+  return row;
+}
+
+function recordEvent(time, message, tone = 'neutral', group = false) {
+  const repeated = group && recentEvents.find(item => item.group && item.message === message && Math.abs(time - item.time) <= 15000);
+  if (repeated) {
+    repeated.time = Math.max(time, repeated.time);
+    repeated.count += 1;
+  } else {
+    recentEvents.unshift({ time, message, tone, group, count: 1 });
+  }
+  recentEvents.sort((a, b) => b.time - a.time);
+  if (recentEvents.length > 5) recentEvents.length = 5;
+  $('session-events').replaceChildren(...recentEvents.map(item => logRow(item.time,
+    item.count > 1 ? item.message + '（' + item.count + ' 次）' : item.message, item.tone)));
+  $('no-event').hidden = true;
+}
+
+function recordDeviceEvents(device) {
+  if (device.scanning || device.error) return;
+  const current = new Map();
+  const now = Date.now();
+  for (const item of device.devices) {
+    if (item.state !== 'device') continue;
+    const model = item.displayName || (item.model && item.model !== item.serial ? item.model : 'Android 设备');
+    current.set(item.serial, model);
+    if (!readyDevices.has(item.serial)) recordEvent(now, model + ' 调试已就绪');
+  }
+  for (const [serial, model] of readyDevices) {
+    if (!current.has(serial)) recordEvent(now, model + ' 调试连接已失效', 'warn');
+  }
+  readyDevices = current;
+}
+
+function recordLogEvent(time, message, tone) {
+  if (/^(?:TcpConnection|UdpConnection):/.test(message)) {
+    if (tone === 'neutral' || /Unexpected first packet/i.test(message)) return;
+    let summary = '部分网络连接出现异常';
+    if (/TimedOut|timed out|os error 10060/i.test(message)) summary = '部分网络连接超时';
+    else if (/ConnectionRefused|connection refused|os error 10061/i.test(message)) summary = '部分网络连接被目标拒绝';
+    else if (/ConnectionReset|connection reset|os error 10054/i.test(message)) summary = '部分网络连接被对端重置';
+    recordEvent(time, summary, 'warn', true);
+  } else if (tone !== 'neutral') recordEvent(time, message, tone);
+  else if (message.startsWith('正在启动 Windows 中继')) recordEvent(time, '开始共享');
+  else if (message === 'Relay: Relay server started') recordEvent(time, 'Windows 中继已开始监听');
+  else if (/^TunnelServer: Client #\d+ connected$/.test(message)) recordEvent(time, 'Android 隧道已接入', 'good');
+  else if (/^TunnelServer: Client #\d+ disconnected$/.test(message)) recordEvent(time, 'Android 隧道已断开');
+  else if (message.startsWith('共享已停止')) recordEvent(time, '共享已停止');
+}
+
+function addLog(entry) {
+  if (seenLogs.includes(entry.id)) return;
+  seenLogs.push(entry.id);
+  if (seenLogs.length > 300) seenLogs.shift();
+  const list = $('logs');
+  const scroll = $('log-scroll');
+  const follow = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 30;
+  const prefix = /^(TRACE|DEBUG|INFO|WARN|ERROR)\s+/.exec(entry.text);
+  const level = prefix?.[1] || (entry.level === 'relay' ? 'INFO' : entry.level.toUpperCase());
+  const tone = level === 'ERROR' ? 'error' : level === 'WARN' ? 'warn' : 'neutral';
+  const message = prefix ? entry.text.slice(prefix[0].length) : entry.text;
+  list.append(logRow(entry.time, message, tone, level));
+  recordLogEvent(entry.time, message, tone);
+  if (logCount === 300) list.firstElementChild.remove();
+  else logCount += 1;
+  $('log-count').textContent = logCount + ' 条';
+  $('no-log').hidden = true;
+  if (follow) scroll.scrollTop = scroll.scrollHeight;
+}
+
+function onButton(id, handler) {
+  $(id).addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await handler();
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      button.disabled = false;
+      if (state) render(state);
+    }
+  });
+}
+
+for (const button of nav) button.addEventListener('click', () => openPage(button.dataset.page));
+for (const button of document.querySelectorAll('[data-window]')) {
+  button.addEventListener('click', () => void api.windowAction(button.dataset.window).catch(error => toast(error.message, 'error')));
+}
+api.onMaximized(maximized => {
+  $('maximize').setAttribute('aria-label', maximized ? '还原窗口' : '最大化');
+  $('maximize').querySelector('use').setAttribute('href', maximized ? '#icon-restore' : '#icon-max');
 });
+
+$('target').addEventListener('change', async event => {
+  try {
+    const result = await api.select(event.currentTarget.value);
+    if (!result.success) toast(result.message, 'error');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+  render(state);
+});
+
+onButton('share', async () => {
+  invokingShare = true;
+  try {
+    const result = await (state.session.active ? api.stop() : api.start());
+    if (!result.success) toast(result.message, 'error');
+  } finally {
+    invokingShare = false;
+  }
+});
+onButton('refresh', async () => render(await api.refresh()));
+for (const [id, action] of Object.entries({
+  'check-adb': api.checkAdb,
+  'clean-tunnels': api.cleanup,
+  'restart-adb': api.restartAdb
+})) {
+  onButton(id, async () => {
+    const result = await action();
+    toast(result.message, result.success ? 'good' : 'error');
+  });
+}
+onButton('copy-report', async () => {
+  await navigator.clipboard.writeText(JSON.stringify(await api.diagnostics(), null, 2));
+  toast('诊断摘要已复制。', 'good');
+});
+$('log-details').addEventListener('toggle', event => {
+  if (!event.currentTarget.open || openedLog) return;
+  openedLog = true;
+  const scroll = $('log-scroll');
+  scroll.scrollTop = scroll.scrollHeight;
+});
+onButton('clear-log', async () => {
+  await api.clearLog();
+  $('logs').replaceChildren();
+  $('session-events').replaceChildren();
+  logCount = 0;
+  seenLogs.length = 0;
+  recentEvents.length = 0;
+  $('log-count').textContent = '0 条';
+  $('no-log').hidden = false;
+  $('no-event').hidden = false;
+});
+onButton('choose-adb', async () => {
+  const file = await api.chooseAdb($('setting-adb-path').value);
+  if (file) {
+    $('setting-adb-path').value = file;
+    $('setting-adb-path').dispatchEvent(new Event('input', { bubbles: true }));
+  }
+});
+
+function adbFormValues() {
+  return { adbMode: $('setting-adb').value, customAdbPath: $('setting-adb-path').value };
+}
+
+onButton('test-adb-source', async () => {
+  const draft = adbFormValues();
+  const output = $('adb-source-result');
+  output.hidden = false;
+  setStatus('adb-source-result', '正在检查 ADB…');
+  const result = await api.checkAdb(draft);
+  if (JSON.stringify(adbFormValues()) !== JSON.stringify(draft)) return;
+  setStatus('adb-source-result', [result.message, result.version, result.executable].filter(Boolean).join('\n'),
+    result.success ? 'good' : 'error');
+});
+
+function editSettings(event) {
+  dirty = true;
+  $('settings-error').hidden = true;
+  if (event.target.id === 'setting-adb' || event.target.id === 'setting-adb-path') $('adb-source-result').hidden = true;
+  syncFields();
+}
+
+$('settings-form').addEventListener('input', editSettings);
+$('settings-form').addEventListener('change', editSettings);
+$('settings-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = event.submitter;
+  button.disabled = true;
+  try {
+    const preset = $('setting-dns-preset').value;
+    const changes = {
+      dns: preset === 'custom' ? $('setting-dns').value : preset,
+      port: $('setting-port').valueAsNumber,
+      route: $('setting-route').value,
+      ...adbFormValues(),
+      theme: $('setting-theme').value,
+      autoConnect: $('setting-connect').checked,
+      minimizeToTray: $('setting-tray').checked
+    };
+    if (state.loginEnabled) changes.autoStart = $('setting-login').checked;
+    const result = await api.save(changes);
+    if (!result.success) throw new Error(result.message);
+    dirty = false;
+    render({ ...state, config: result.config });
+    $('settings-error').hidden = true;
+    toast('设置已保存。', 'good');
+  } catch (error) {
+    $('settings-error').textContent = error.message;
+    $('settings-error').hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+api.onChanged(render);
+api.onLog(addLog);
+document.addEventListener('visibilitychange', updateGrid);
+darkMode.addEventListener('change', updateGrid);
+reducedMotion.addEventListener('change', updateGrid);
+api.snapshot().then(initial => {
+  if (!state) render(initial);
+  for (const entry of initial.logs) addLog(entry);
+}).catch(error => toast(error.message, 'error'));
+setInterval(updateDuration, 1000);

@@ -1,59 +1,36 @@
-const fs = require('fs');
-const path = require('path');
+const fs = require('node:fs');
+const path = require('node:path');
 const { app } = require('electron');
+const { defaults, validateSetting, mergeSettings } = require('./settings');
 
 class ConfigManager {
   constructor() {
+    this.configPath = path.join(app.getPath('userData'), 'renet-config.json');
+    this.config = { ...defaults };
     try {
-      this.configPath = path.join(app.getPath('userData'), 'renet-config.json');
-    } catch {
-      this.configPath = path.join(process.cwd(), 'renet-config.json');
+      const saved = JSON.parse(fs.readFileSync(this.configPath, 'utf8'));
+      for (const key of Object.keys(defaults)) {
+        if (!Object.hasOwn(saved, key)) continue;
+        try {
+          this.config[key] = validateSetting(key, saved[key]);
+        } catch (error) {
+          console.warn('Ignored invalid ReNet setting', key, error.message);
+        }
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.warn('Unable to load ReNet settings', error);
     }
-
-    this.defaultConfig = {
-      dns: '223.5.5.5,119.29.29.29',
-      port: 31416,
-      route: '',
-      autoConnect: false,
-      minimizeToTray: true,
-      autoStart: false,
-      selectedDevice: '',
-      adbMode: 'bundled', // 'bundled' | 'system' | 'custom'
-      customAdbPath: '',
-      theme: 'system'
-    };
-
-    this.config = this.load();
+    if (this.config.adbMode === 'custom' && !this.config.customAdbPath) this.config.adbMode = defaults.adbMode;
   }
 
-  load() {
-    try {
-      if (fs.existsSync(this.configPath)) {
-        const raw = fs.readFileSync(this.configPath, 'utf8');
-        return { ...this.defaultConfig, ...JSON.parse(raw) };
-      }
-    } catch (err) {
-      console.error('[Config] Failed to load config, falling back to default:', err);
-    }
-    return { ...this.defaultConfig };
-  }
-
-  save(newConfig) {
-    try {
-      this.config = { ...this.config, ...newConfig };
-      const dir = path.dirname(this.configPath);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-      // Atomic write using temp file
-      const tempPath = `${this.configPath}.tmp`;
-      fs.writeFileSync(tempPath, JSON.stringify(this.config, null, 2), 'utf8');
-      fs.renameSync(tempPath, this.configPath);
-      return true;
-    } catch (err) {
-      console.error('[Config] Failed to save config:', err);
-      return false;
-    }
+  save(changes) {
+    const updated = mergeSettings(this.config, changes);
+    fs.mkdirSync(path.dirname(this.configPath), { recursive: true });
+    const temporary = this.configPath + '.tmp';
+    fs.writeFileSync(temporary, JSON.stringify(updated, null, 2), 'utf8');
+    fs.renameSync(temporary, this.configPath);
+    this.config = updated;
+    return this.getAll();
   }
 
   get(key) {
@@ -65,4 +42,4 @@ class ConfigManager {
   }
 }
 
-module.exports = new ConfigManager();
+module.exports = ConfigManager;

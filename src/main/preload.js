@@ -1,48 +1,26 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+function subscribe(channel, callback) {
+  const handler = (_event, value) => callback(value);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+}
+
 contextBridge.exposeInMainWorld('renetApi', {
-  // Core controls
-  startSharing: (options) => ipcRenderer.invoke('renet:start', options),
-  stopSharing: () => ipcRenderer.invoke('renet:stop'),
-  getStatus: () => ipcRenderer.invoke('renet:get-status'),
-
-  // Devices & Diagnostics
-  getDevices: () => ipcRenderer.invoke('renet:get-devices'),
-  checkAdbVersion: () => ipcRenderer.invoke('renet:check-adb-version'),
-  restartAdbServer: () => ipcRenderer.invoke('renet:restart-adb-server'),
-  killProcess: (pid) => ipcRenderer.invoke('renet:kill-process', pid),
-  getDiagnostics: () => ipcRenderer.invoke('renet:get-diagnostics'),
-
-  // Config
-  getConfig: () => ipcRenderer.invoke('renet:get-config'),
-  saveConfig: (cfg) => ipcRenderer.invoke('renet:save-config', cfg),
-
-  // Window controls
-  minimizeWindow: () => ipcRenderer.send('window:minimize'),
-  maximizeWindow: () => ipcRenderer.send('window:maximize'),
-  closeWindow: () => ipcRenderer.send('window:close'),
-  onWindowMaximized: (callback) => {
-    const handler = (_event, isMax) => callback(isMax);
-    ipcRenderer.on('window:maximized', handler);
-    return () => ipcRenderer.removeListener('window:maximized', handler);
-  },
-
-  // Subscriptions
-  onDevicesChanged: (callback) => {
-    const handler = (_event, data) => callback(data);
-    ipcRenderer.on('devices:changed', handler);
-    return () => ipcRenderer.removeListener('devices:changed', handler);
-  },
-
-  onStateChanged: (callback) => {
-    const handler = (_event, data) => callback(data);
-    ipcRenderer.on('state:changed', handler);
-    return () => ipcRenderer.removeListener('state:changed', handler);
-  },
-
-  onLog: (callback) => {
-    const handler = (_event, data) => callback(data);
-    ipcRenderer.on('log:entry', handler);
-    return () => ipcRenderer.removeListener('log:entry', handler);
-  }
+  snapshot: () => ipcRenderer.invoke('renet:snapshot'),
+  refresh: () => ipcRenderer.invoke('renet:refresh'),
+  start: () => ipcRenderer.invoke('renet:start'),
+  stop: () => ipcRenderer.invoke('renet:stop'),
+  select: serial => ipcRenderer.invoke('renet:select', serial),
+  save: changes => ipcRenderer.invoke('renet:save', changes),
+  checkAdb: draft => ipcRenderer.invoke('renet:check-adb', draft),
+  restartAdb: () => ipcRenderer.invoke('renet:restart-adb'),
+  diagnostics: () => ipcRenderer.invoke('renet:diagnostics'),
+  cleanup: () => ipcRenderer.invoke('renet:cleanup'),
+  clearLog: () => ipcRenderer.invoke('renet:clear-log'),
+  chooseAdb: suggested => ipcRenderer.invoke('renet:choose-adb', suggested),
+  windowAction: action => ipcRenderer.invoke('window:action', action),
+  onChanged: callback => subscribe('renet:changed', callback),
+  onLog: callback => subscribe('renet:log', callback),
+  onMaximized: callback => subscribe('window:maximized', callback)
 });

@@ -1,25 +1,20 @@
 param(
-  [int]$ParentPid,
-  [int]$ChildPid,
-  [string]$Serial,
-  [string]$AdbPath
+  [Parameter(Mandatory)][int]$ParentId,
+  [Parameter(Mandatory)][int]$RelayId,
+  [Parameter(Mandatory)][string]$RelayPath,
+  [Parameter(Mandatory)][long]$StartedAfter
 )
 
-# Wait at kernel level until parent process terminates (normal exit, force kill, or crash)
-if ($ParentPid -gt 0) {
-  Wait-Process -Id $ParentPid -ErrorAction SilentlyContinue
-}
+$relay = Get-Process -Id $RelayId -ErrorAction SilentlyContinue
+if (-not $relay -or $relay.Path -ne $RelayPath) { exit }
+if (([DateTimeOffset]$relay.StartTime).ToUnixTimeMilliseconds() -lt $StartedAfter) { exit }
 
-# Immediately kill child process
-if ($ChildPid -gt 0) {
-  Stop-Process -Id $ChildPid -Force -ErrorAction SilentlyContinue
+# Keep a handle to the original process, even if the PID is later reused.
+$null = $relay.Handle
+$parent = Get-Process -Id $ParentId -ErrorAction SilentlyContinue
+if ($parent) {
+  try { $parent.WaitForExit() } catch {}
 }
-
-# Targeted removal of gnirehtet reverse tunnel only
-if ($AdbPath -and (Test-Path $AdbPath)) {
-  if ($Serial -and $Serial -ne 'All Devices') {
-    & $AdbPath -s $Serial reverse --remove localabstract:gnirehtet 2>$null
-  } else {
-    & $AdbPath reverse --remove localabstract:gnirehtet 2>$null
-  }
-}
+try {
+  if (-not $relay.HasExited) { $relay.Kill() }
+} catch {}
