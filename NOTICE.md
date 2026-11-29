@@ -8,7 +8,7 @@ ReNet incorporates or interfaces with the following third-party components:
 - **Author**: Genymobile (Romain Vimont / rom1v)
 - **Repository**: https://github.com/Genymobile/gnirehtet
 - **License**: Apache License 2.0
-- **Summary**: Gnirehtet provides reverse tethering for Android. It routes TCP and DNS packets from Android devices to desktop host machines.
+- **License text**: https://github.com/Genymobile/gnirehtet/blob/master/LICENSE
 
 ---
 
@@ -25,14 +25,6 @@ ReNet incorporates or interfaces with the following third-party components:
 
 ## 3. Electron
 - **Author**: OpenJS Foundation and Electron contributors
+- **Repository**: https://github.com/electron/electron
 - **License**: MIT License
-
-## 4. Maple Mono
-- **Author**: subframe7536 and contributors
-- **License**: SIL Open Font License 1.1
-- **Notice**: The bundled Latin font and [license text](src/assets/fonts/OFL-Maple-Mono.txt) are distributed together.
-
-## 5. JetBrains Mono
-- **Author**: JetBrains s.r.o. and contributors
-- **License**: SIL Open Font License 1.1
-- **Notice**: The bundled Latin font and [license text](src/assets/fonts/JetBrains-Mono-OFL.txt) are distributed together.
+- **License text**: https://github.com/electron/electron/blob/main/LICENSE
